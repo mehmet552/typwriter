@@ -27,25 +27,58 @@ static SOUND_RAIN: &[u8] = include_bytes!("../data/sounds/rain.wav");
 // Gerçek Caz Sesi (Kullanıcının yüklediği orijinal vintage caz kaydı)
 static SOUND_JAZZ: &[u8] = include_bytes!("../data/sounds/jazz.wav");
 
-fn decode_wav(bytes: &'static [u8]) -> Arc<Vec<f32>> {
-    if let Ok(decoder) = rodio::Decoder::new(std::io::Cursor::new(bytes)) {
-        let samples: Vec<f32> = decoder.convert_samples::<f32>().collect();
-        return Arc::new(samples);
+struct DecodedAudio {
+    channels: u16,
+    sample_rate: u32,
+    samples: Arc<Vec<f32>>,
+}
+
+impl DecodedAudio {
+    fn empty() -> Self {
+        Self {
+            channels: 1,
+            sample_rate: 44100,
+            samples: Arc::new(Vec::new()),
+        }
     }
-    Arc::new(vec![])
+
+    fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    fn to_buffer(&self) -> rodio::buffer::SamplesBuffer<f32> {
+        rodio::buffer::SamplesBuffer::new(
+            self.channels,
+            self.sample_rate,
+            self.samples.as_slice().to_vec(),
+        )
+    }
+}
+
+fn decode_wav(bytes: &'static [u8]) -> DecodedAudio {
+    if let Ok(decoder) = rodio::Decoder::new(std::io::Cursor::new(bytes)) {
+        let channels = decoder.channels();
+        let sample_rate = decoder.sample_rate();
+        let samples: Vec<f32> = decoder.convert_samples::<f32>().collect();
+        return DecodedAudio {
+            channels,
+            sample_rate,
+            samples: Arc::new(samples),
+        };
+    }
+    DecodedAudio::empty()
 }
 
 #[allow(dead_code)]
 pub struct SoundManager {
-    _stream: rodio::OutputStream,
-    stream_handle: rodio::OutputStreamHandle,
+    audio_output: Option<(rodio::OutputStream, rodio::OutputStreamHandle)>,
     ambient_sink: RefCell<Option<rodio::Sink>>,
-    key_sounds: Vec<Arc<Vec<f32>>>,
-    space_sound: Arc<Vec<f32>>,
-    enter_sound: Arc<Vec<f32>>,
-    backspace_sound: Arc<Vec<f32>>,
-    bell_sound: Arc<Vec<f32>>,
-    ambient_sounds: HashMap<String, Arc<Vec<f32>>>,
+    key_sounds: Vec<DecodedAudio>,
+    space_sound: DecodedAudio,
+    enter_sound: DecodedAudio,
+    backspace_sound: DecodedAudio,
+    bell_sound: DecodedAudio,
+    ambient_sounds: HashMap<String, DecodedAudio>,
     typing_enabled: Cell<bool>,
     ambient_volume: Cell<f32>,
     current_click: Cell<usize>,
@@ -53,8 +86,14 @@ pub struct SoundManager {
 
 #[allow(dead_code)]
 impl SoundManager {
-    pub fn new() -> Option<Self> {
-        let (_stream, stream_handle) = rodio::OutputStream::try_default().ok()?;
+    pub fn new() -> Self {
+        let audio_output = match rodio::OutputStream::try_default() {
+            Ok(output) => Some(output),
+            Err(err) => {
+                eprintln!("Audio output unavailable, running muted: {err}");
+                None
+            }
+        };
 
         // 1. Orijinal Daktilo Tuş Sesleri (6 varyasyon)
         let mut key_sounds = vec![
@@ -77,32 +116,31 @@ impl SoundManager {
         let mut ambient_sounds = HashMap::new();
 
         // Şömine: Kullanıcının yüklediği gerçek şömine çıtırtısı (kesintisiz dikişsiz döngü)
-        let fireplace_samples = decode_wav(SOUND_FIREPLACE);
-        if !fireplace_samples.is_empty() {
-            ambient_sounds.insert("Fireplace".to_string(), fireplace_samples);
+        let fireplace_audio = decode_wav(SOUND_FIREPLACE);
+        if !fireplace_audio.is_empty() {
+            ambient_sounds.insert("Fireplace".to_string(), fireplace_audio);
         }
 
         // Yağmur: Kullanıcının yüklediği gerçek yağmur atmosferi (kesintisiz döngü)
-        let rain_samples = decode_wav(SOUND_RAIN);
-        if !rain_samples.is_empty() {
-            ambient_sounds.insert("Rain".to_string(), rain_samples);
+        let rain_audio = decode_wav(SOUND_RAIN);
+        if !rain_audio.is_empty() {
+            ambient_sounds.insert("Rain".to_string(), rain_audio);
         }
 
         // Gece: Kullanıcının yüklediği gerçek gece atmosferi (kesintisiz döngü)
-        let night_samples = decode_wav(SOUND_NIGHT);
-        if !night_samples.is_empty() {
-            ambient_sounds.insert("Night".to_string(), night_samples);
+        let night_audio = decode_wav(SOUND_NIGHT);
+        if !night_audio.is_empty() {
+            ambient_sounds.insert("Night".to_string(), night_audio);
         }
 
         // Caz: Kullanıcının yüklediği gerçek vintage caz kaydı (kesintisiz döngü)
-        let jazz_samples = decode_wav(SOUND_JAZZ);
-        if !jazz_samples.is_empty() {
-            ambient_sounds.insert("Jazz".to_string(), jazz_samples);
+        let jazz_audio = decode_wav(SOUND_JAZZ);
+        if !jazz_audio.is_empty() {
+            ambient_sounds.insert("Jazz".to_string(), jazz_audio);
         }
 
-        Some(Self {
-            _stream,
-            stream_handle,
+        Self {
+            audio_output,
             ambient_sink: RefCell::new(None),
             key_sounds,
             space_sound,
@@ -113,15 +151,17 @@ impl SoundManager {
             typing_enabled: Cell::new(true),
             ambient_volume: Cell::new(1.0),
             current_click: Cell::new(0),
-        })
+        }
     }
 
-    fn play_oneshot(&self, samples: &Arc<Vec<f32>>) {
-        if !self.typing_enabled.get() || samples.is_empty() {
+    fn play_oneshot(&self, audio: &DecodedAudio) {
+        if !self.typing_enabled.get() || audio.is_empty() {
             return;
         }
-        let source = rodio::buffer::SamplesBuffer::new(1, 44100, samples.as_slice().to_vec());
-        let _ = self.stream_handle.play_raw(source.convert_samples());
+        if let Some((_, stream_handle)) = &self.audio_output {
+            let source = audio.to_buffer();
+            let _ = stream_handle.play_raw(source.convert_samples());
+        }
     }
 
     pub fn play_key_click(&self) {
@@ -159,10 +199,13 @@ impl SoundManager {
 
     pub fn set_atmosphere(&self, atm: crate::atmosphere::Atmosphere) {
         self.stop_ambient();
+        let Some((_, stream_handle)) = &self.audio_output else {
+            return;
+        };
         let key = format!("{:?}", atm);
-        if let Some(samples) = self.ambient_sounds.get(&key) {
-            if let Some(sink) = rodio::Sink::try_new(&self.stream_handle).ok() {
-                let source = rodio::buffer::SamplesBuffer::new(1, 44100, samples.as_slice().to_vec());
+        if let Some(audio) = self.ambient_sounds.get(&key) {
+            if let Ok(sink) = rodio::Sink::try_new(stream_handle) {
+                let source = audio.to_buffer();
                 sink.append(source.repeat_infinite());
                 sink.set_volume(self.ambient_volume.get());
                 *self.ambient_sink.borrow_mut() = Some(sink);

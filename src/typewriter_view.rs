@@ -16,6 +16,7 @@ pub struct TypewriterState {
     pub roller_roll_angle: f64, // Enter basıldığında silindirin dönme açısı
     pub bell_played_on_line: bool, // Satır sonu zili çaldı mı
     pub paper_format: crate::paper_format::PaperFormat,
+    pub needs_redraw: bool,
 }
 
 impl TypewriterState {
@@ -32,6 +33,7 @@ impl TypewriterState {
             roller_roll_angle: 0.0,
             bell_played_on_line: false,
             paper_format: crate::paper_format::PaperFormat::A4,
+            needs_redraw: false,
         }
     }
 }
@@ -59,7 +61,7 @@ pub fn create_typewriter_widget() -> (gtk4::DrawingArea, Rc<RefCell<TypewriterSt
         pat.add_color_stop_rgb(0.0, 0.16, 0.16, 0.20);
         pat.add_color_stop_rgb(0.4, 0.12, 0.12, 0.15);
         pat.add_color_stop_rgb(1.0, 0.08, 0.08, 0.10);
-        cr.set_source(&pat).unwrap();
+        let _ = cr.set_source(&pat);
         let _ = cr.paint();
 
         // Üst metalik krom kenarlık ve perçinler
@@ -108,7 +110,7 @@ pub fn create_typewriter_widget() -> (gtk4::DrawingArea, Rc<RefCell<TypewriterSt
         roller_grad.add_color_stop_rgb(0.3, 0.26, 0.26, 0.30); // ışık yansıması
         roller_grad.add_color_stop_rgb(0.7, 0.14, 0.14, 0.16);
         roller_grad.add_color_stop_rgb(1.0, 0.08, 0.08, 0.10);
-        cr.set_source(&roller_grad).unwrap();
+        let _ = cr.set_source(&roller_grad);
         cr.rectangle(roller_x, platen_y, roller_w, platen_h);
         let _ = cr.fill();
 
@@ -122,20 +124,21 @@ pub fn create_typewriter_widget() -> (gtk4::DrawingArea, Rc<RefCell<TypewriterSt
 
         // Sol satır atlama ve şaryo başa kaydırma kolu (Carriage Return Lever)
         let lever_angle = if st.is_returning { 0.35 } else { 0.0 };
-        cr.save().unwrap();
-        cr.translate(roller_x - 6.0, platen_y + 8.0);
-        cr.rotate(0.0 - lever_angle);
-        cr.set_source_rgb(0.72, 0.72, 0.80); // Krom parlak kol
-        cr.set_line_width(4.0);
-        cr.move_to(0.0, 0.0);
-        cr.line_to(0.0 - 28.0, 0.0 - 18.0);
-        cr.line_to(0.0 - 42.0, 0.0 - 12.0);
-        let _ = cr.stroke();
-        // Kol ucu topuzu
-        cr.set_source_rgb(0.85, 0.85, 0.92);
-        cr.arc(0.0 - 42.0, 0.0 - 12.0, 4.5, 0.0, 2.0 * PI);
-        let _ = cr.fill();
-        cr.restore().unwrap();
+        if cr.save().is_ok() {
+            cr.translate(roller_x - 6.0, platen_y + 8.0);
+            cr.rotate(0.0 - lever_angle);
+            cr.set_source_rgb(0.72, 0.72, 0.80); // Krom parlak kol
+            cr.set_line_width(4.0);
+            cr.move_to(0.0, 0.0);
+            cr.line_to(0.0 - 28.0, 0.0 - 18.0);
+            cr.line_to(0.0 - 42.0, 0.0 - 12.0);
+            let _ = cr.stroke();
+            // Kol ucu topuzu
+            cr.set_source_rgb(0.85, 0.85, 0.92);
+            cr.arc(0.0 - 42.0, 0.0 - 12.0, 4.5, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            let _ = cr.restore();
+        }
 
         // ==========================================
         // 3. MERDANE ÜZERİNDEKİ KAĞIT (Paper on Platen)
@@ -178,24 +181,25 @@ pub fn create_typewriter_widget() -> (gtk4::DrawingArea, Rc<RefCell<TypewriterSt
         // ==========================================
         // 4. KAĞITTAKİ METİN (Typed Characters)
         // ==========================================
-        cr.save().unwrap();
-        // Kağıdın dışına taşan yazıyı kırp
-        cr.rectangle(paper_x + 4.0, paper_y, paper_w - 8.0, paper_h);
-        cr.clip();
+        if cr.save().is_ok() {
+            // Kağıdın dışına taşan yazıyı kırp
+            cr.rectangle(paper_x + 4.0, paper_y, paper_w - 8.0, paper_h);
+            cr.clip();
 
-        cr.set_source_rgb(0.14, 0.12, 0.10);
-        cr.select_font_face("monospace", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
-        cr.set_font_size(16.0);
+            cr.set_source_rgb(0.14, 0.12, 0.10);
+            cr.select_font_face("monospace", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+            cr.set_font_size(16.0);
 
-        let mut text_draw_x = paper_x + margin_left;
-        let text_draw_y = platen_y + 18.0;
+            let mut text_draw_x = paper_x + margin_left;
+            let text_draw_y = platen_y + 18.0;
 
-        for ch in st.current_line.chars() {
-            cr.move_to(text_draw_x, text_draw_y);
-            let _ = cr.show_text(&ch.to_string());
-            text_draw_x += char_spacing;
+            for ch in st.current_line.chars() {
+                cr.move_to(text_draw_x, text_draw_y);
+                let _ = cr.show_text(&ch.to_string());
+                text_draw_x += char_spacing;
+            }
+            let _ = cr.restore();
         }
-        cr.restore().unwrap();
 
         // ==========================================
         // 5. ÇEKİÇ SEPETİ (Typebar Basket & Metal Arms)
@@ -301,20 +305,21 @@ pub fn create_typewriter_widget() -> (gtk4::DrawingArea, Rc<RefCell<TypewriterSt
         if st.strike_progress > 0.1 {
             let p = st.strike_progress as f64;
             if let Some(ch) = st.last_char {
-                cr.save().unwrap();
-                cr.rectangle(paper_x, paper_y, paper_w, paper_h);
-                cr.clip();
-                cr.set_source_rgba(0.88, 0.22, 0.16, p * 0.95); // Canlı şerit mürekkebi
-                cr.select_font_face("monospace", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
-                cr.set_font_size(20.0);
-                cr.move_to(center_x - 6.0, platen_y + 14.0);
-                let _ = cr.show_text(&ch.to_string());
+                if cr.save().is_ok() {
+                    cr.rectangle(paper_x, paper_y, paper_w, paper_h);
+                    cr.clip();
+                    cr.set_source_rgba(0.88, 0.22, 0.16, p * 0.95); // Canlı şerit mürekkebi
+                    cr.select_font_face("monospace", gtk4::cairo::FontSlant::Normal, gtk4::cairo::FontWeight::Bold);
+                    cr.set_font_size(20.0);
+                    cr.move_to(center_x - 6.0, platen_y + 14.0);
+                    let _ = cr.show_text(&ch.to_string());
 
-                // Darbe ışıması
-                cr.set_source_rgba(1.0, 0.85, 0.5, p * 0.4);
-                cr.arc(center_x, platen_y + 8.0, 12.0 * p, 0.0, 2.0 * PI);
-                let _ = cr.fill();
-                cr.restore().unwrap();
+                    // Darbe ışıması
+                    cr.set_source_rgba(1.0, 0.85, 0.5, p * 0.4);
+                    cr.arc(center_x, platen_y + 8.0, 12.0 * p, 0.0, 2.0 * PI);
+                    let _ = cr.fill();
+                    let _ = cr.restore();
+                }
             }
         }
 
@@ -365,7 +370,8 @@ pub fn create_typewriter_widget() -> (gtk4::DrawingArea, Rc<RefCell<TypewriterSt
     let state_tick = state.clone();
     area.add_tick_callback(move |area, _| {
         let mut st = state_tick.borrow_mut();
-        let mut needs_redraw = false;
+        let mut needs_redraw = st.needs_redraw;
+        st.needs_redraw = false;
 
         // Çekiç vuruşunun geri çekilme hareketi (Easing)
         if st.strike_progress > 0.0 {

@@ -7,15 +7,30 @@ use std::rc::Rc;
 
 use crate::i18n::{get_strings, Language};
 
+fn show_error_dialog(parent: Option<&gtk4::Window>, title: &str, detail: &str) {
+    let dialog = gtk4::AlertDialog::builder()
+        .modal(true)
+        .message(title)
+        .detail(detail)
+        .build();
+    dialog.show(parent);
+}
+
+fn build_atmosphere_model(lang: Language) -> gtk4::StringList {
+    let labels: Vec<String> = crate::atmosphere::Atmosphere::all()
+        .iter()
+        .map(|a| format!("{} {}", a.icon(), a.label_for(lang)))
+        .collect();
+    gtk4::StringList::new(&labels.iter().map(|s| s.as_str()).collect::<Vec<_>>())
+}
+
 pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let current_lang = Rc::new(RefCell::new(Language::Turkish));
     let current_file_path: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
 
     let current_paper_format = Rc::new(RefCell::new(crate::paper_format::PaperFormat::A4));
 
-    let sound_manager = Rc::new(
-        crate::sound_manager::SoundManager::new().expect("Failed to initialize audio"),
-    );
+    let sound_manager = Rc::new(crate::sound_manager::SoundManager::new());
 
     // Daktilo Animasyon Widget'ı
     let (tw_widget, tw_state) = crate::typewriter_view::create_typewriter_widget();
@@ -121,17 +136,28 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             let title_clone = title.clone();
             let current_file_path = current_file_path.clone();
             let current_lang = current_lang.clone();
+            let parent_owned = parent_win.cloned();
 
             dialog.save(parent_win, None::<&gtk4::gio::Cancellable>, move |res| {
                 if let Ok(file) = res {
                     if let Some(path) = file.path() {
                         let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-                        if let Ok(()) = crate::document::save_document(&path, text.as_str()) {
-                            let strings = get_strings(*current_lang.borrow());
-                            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                                title_clone.set_subtitle(&format!("{}: {}", strings.saved_prefix, name));
+                        let strings = get_strings(*current_lang.borrow());
+                        match crate::document::save_document(&path, text.as_str()) {
+                            Ok(()) => {
+                                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                                    title_clone
+                                        .set_subtitle(&format!("{}: {}", strings.saved_prefix, name));
+                                }
+                                *current_file_path.borrow_mut() = Some(path);
                             }
-                            *current_file_path.borrow_mut() = Some(path);
+                            Err(err) => {
+                                show_error_dialog(
+                                    parent_owned.as_ref(),
+                                    strings.save_error_title,
+                                    &err,
+                                );
+                            }
                         }
                     }
                 }
@@ -152,10 +178,15 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
                 // Mevcut açılmış dosyaya doğrudan kaydet!
                 let buffer = text_view.buffer();
                 let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-                if let Ok(()) = crate::document::save_document(&path, text.as_str()) {
-                    let strings = get_strings(*current_lang.borrow());
-                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                        title.set_subtitle(&format!("{}: {}", strings.saved_prefix, name));
+                let strings = get_strings(*current_lang.borrow());
+                match crate::document::save_document(&path, text.as_str()) {
+                    Ok(()) => {
+                        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                            title.set_subtitle(&format!("{}: {}", strings.saved_prefix, name));
+                        }
+                    }
+                    Err(err) => {
+                        show_error_dialog(parent_win, strings.save_error_title, &err);
                     }
                 }
             } else {
@@ -180,16 +211,27 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         let cur_file = current_file_open.clone();
         let lang = lang_open.clone();
 
+        let parent_owned = parent.clone();
+
         dialog.open(parent.as_ref(), None::<&gtk4::gio::Cancellable>, move |res| {
             if let Ok(file) = res {
                 if let Some(path) = file.path() {
-                    if let Ok(content) = crate::document::load_document(&path) {
-                        buffer_clone.set_text(&content);
-                        let strings = get_strings(*lang.borrow());
-                        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                            title_clone.set_subtitle(&format!("{}: {}", strings.opened_prefix, name));
+                    let strings = get_strings(*lang.borrow());
+                    match crate::document::load_document(&path) {
+                        Ok(content) => {
+                            buffer_clone.set_text(&content);
+                            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                                title_clone.set_subtitle(&format!("{}: {}", strings.opened_prefix, name));
+                            }
+                            *cur_file.borrow_mut() = Some(path);
                         }
-                        *cur_file.borrow_mut() = Some(path);
+                        Err(err) => {
+                            show_error_dialog(
+                                parent_owned.as_ref(),
+                                strings.open_error_title,
+                                &err,
+                            );
+                        }
                     }
                 }
             }
@@ -211,13 +253,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     });
 
     // Atmosfer Seçici
-    let atmospheres = crate::atmosphere::Atmosphere::all();
-    let atm_labels: Vec<String> = atmospheres
-        .iter()
-        .map(|a| format!("{} {}", a.icon(), a.label()))
-        .collect();
-    let string_list =
-        gtk4::StringList::new(&atm_labels.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+    let string_list = build_atmosphere_model(*current_lang.borrow());
     let dropdown = gtk4::DropDown::new(Some(string_list), gtk4::Expression::NONE);
     dropdown.set_selected(0);
     dropdown.add_css_class("atmosphere-selector");
@@ -225,13 +261,14 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let sm_clone = sound_manager.clone();
     dropdown.connect_selected_notify(move |dd| {
         let idx = dd.selected() as usize;
-        let atm = crate::atmosphere::Atmosphere::all()[idx];
-        sm_clone.set_atmosphere(atm);
-        if let Some(win) = dd.root().and_downcast::<adw::ApplicationWindow>() {
-            for a in crate::atmosphere::Atmosphere::all() {
-                win.remove_css_class(a.css_class());
+        if let Some(&atm) = crate::atmosphere::Atmosphere::all().get(idx) {
+            sm_clone.set_atmosphere(atm);
+            if let Some(win) = dd.root().and_downcast::<adw::ApplicationWindow>() {
+                for a in crate::atmosphere::Atmosphere::all() {
+                    win.remove_css_class(a.css_class());
+                }
+                win.add_css_class(atm.css_class());
             }
-            win.add_css_class(atm.css_class());
         }
     });
     header.pack_end(&dropdown);
@@ -260,6 +297,8 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let fs_ref = fullscreen_btn.clone();
     let settings_btn_ref = settings_btn.clone();
     let status_lbl_ref = status_bar.clone();
+    let dropdown_ref = dropdown.clone();
+    let file_path_ref = current_file_path.clone();
 
     settings_btn.connect_clicked(move |btn| {
         let parent_win = btn.root().and_downcast::<adw::ApplicationWindow>();
@@ -366,6 +405,9 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         let settings_inner = settings_btn_ref.clone();
         let status_inner = status_lbl_ref.clone();
         let tv_for_stats = tv_ref.clone();
+        let dd_inner = dropdown_ref.clone();
+        let file_path_inner = file_path_ref.clone();
+        let prefs_inner = prefs.clone();
 
         lang_row.connect_selected_notify(move |cr| {
             let new_l = if cr.selected() == 1 {
@@ -377,11 +419,20 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             let ns = get_strings(new_l);
 
             title_inner.set_title(ns.app_title);
+            if file_path_inner.borrow().is_none() {
+                title_inner.set_subtitle(ns.subtitle_default);
+            }
             open_inner.set_tooltip_text(Some(ns.open_tooltip));
             save_inner.set_tooltip_text(Some(ns.save_tooltip));
             save_as_inner.set_tooltip_text(Some(ns.save_as_tooltip));
             fs_inner.set_tooltip_text(Some(ns.fullscreen_tooltip));
             settings_inner.set_tooltip_text(Some(ns.settings_tooltip));
+            prefs_inner.set_title(Some(ns.settings_tooltip));
+
+            let selected_atm = dd_inner.selected();
+            let new_atm_model = build_atmosphere_model(new_l);
+            dd_inner.set_model(Some(&new_atm_model));
+            dd_inner.set_selected(selected_atm);
 
             let buf = tv_for_stats.buffer();
             let (words, chars) = crate::editor::get_stats(&buf);

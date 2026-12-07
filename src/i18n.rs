@@ -45,6 +45,8 @@ pub struct Strings {
     pub paper_format_label: &'static str,
     pub format_a4: &'static str,
     pub format_novel: &'static str,
+    pub open_error_title: &'static str,
+    pub save_error_title: &'static str,
 }
 
 pub fn get_strings(lang: Language) -> Strings {
@@ -75,6 +77,8 @@ pub fn get_strings(lang: Language) -> Strings {
             paper_format_label: "Kağıt Formatı",
             format_a4: "A4 Sayfa (~76 karakter/satır, 4560 toplam)",
             format_novel: "Roman / Kitap (~44 Karakter)",
+            open_error_title: "Belge Açılamadı",
+            save_error_title: "Belge Kaydedilemedi",
         },
         Language::English => Strings {
             app_title: "Typwriter",
@@ -102,6 +106,8 @@ pub fn get_strings(lang: Language) -> Strings {
             paper_format_label: "Paper Format",
             format_a4: "A4 Page (~76 chars/line, 4560 total)",
             format_novel: "Novel / Book (~44 Chars)",
+            open_error_title: "Could Not Open Document",
+            save_error_title: "Could Not Save Document",
         },
     }
 }

@@ -18,7 +18,6 @@ impl Atmosphere {
         }
     }
 
-    #[allow(dead_code)]
     pub fn label_en(&self) -> &str {
         match self {
             Atmosphere::Silent => "Silent",
@@ -26,6 +25,13 @@ impl Atmosphere {
             Atmosphere::Rain => "Rain",
             Atmosphere::Night => "Night",
             Atmosphere::Jazz => "Jazz",
+        }
+    }
+
+    pub fn label_for(&self, lang: crate::i18n::Language) -> &str {
+        match lang {
+            crate::i18n::Language::Turkish => self.label(),
+            crate::i18n::Language::English => self.label_en(),
         }
     }
 

@@ -52,48 +52,94 @@ fn read_docx(path: &Path) -> Result<String, String> {
 fn extract_text_from_word_xml(xml: &str) -> String {
     let mut result = String::new();
     let mut in_text = false;
+    let mut seen_paragraph = false;
     let mut current_text = String::new();
-    let chars: Vec<char> = xml.chars().collect();
-    let mut i = 0;
+    let mut rest = xml;
 
-    while i < chars.len() {
-        if chars[i] == '<' {
-            let start = i;
-            while i < chars.len() && chars[i] != '>' {
-                i += 1;
+    while let Some(lt_idx) = rest.find('<') {
+        if in_text {
+            current_text.push_str(&rest[..lt_idx]);
+        }
+        let after_lt = &rest[lt_idx + 1..];
+        let Some(gt_idx) = after_lt.find('>') else {
+            break;
+        };
+        let inner = &after_lt[..gt_idx];
+        let is_self_closing = inner.ends_with('/');
+        let trimmed = inner.trim_end_matches('/').trim();
+        let tag_name = trimmed.split_whitespace().next().unwrap_or("");
+
+        match tag_name {
+            "w:p" => {
+                if seen_paragraph {
+                    result.push('\n');
+                }
+                seen_paragraph = true;
             }
-            if i < chars.len() {
-                let tag: String = chars[start..=i].iter().collect();
-                if tag.starts_with("<w:p ") || tag == "<w:p>" {
-                    if !result.is_empty() && !result.ends_with('\n') {
-                        result.push('\n');
-                    }
-                } else if tag.starts_with("<w:t") {
-                    in_text = true;
-                    current_text.clear();
-                } else if tag == "</w:t>" {
+            "w:t" if !is_self_closing => {
+                in_text = true;
+                current_text.clear();
+            }
+            "/w:t" => {
+                if in_text {
                     in_text = false;
                     result.push_str(&unescape_xml(&current_text));
                     current_text.clear();
-                } else if tag == "<w:br/>" || tag.starts_with("<w:br ") {
-                    result.push('\n');
                 }
             }
-        } else if in_text {
-            current_text.push(chars[i]);
+            "w:br" | "w:cr" => {
+                result.push('\n');
+            }
+            "w:tab" => {
+                result.push('\t');
+            }
+            _ => {}
         }
-        i += 1;
+
+        rest = &after_lt[gt_idx + 1..];
     }
 
     result
 }
 
 fn unescape_xml(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+
+    while let Some(amp_idx) = rest.find('&') {
+        out.push_str(&rest[..amp_idx]);
+        let after_amp = &rest[amp_idx + 1..];
+        if let Some(semi_idx) = after_amp.find(';') {
+            let entity = &after_amp[..semi_idx];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after_amp[semi_idx + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after_amp;
+    }
+
+    out.push_str(rest);
+    out
 }
 
 fn escape_xml(s: &str) -> String {
@@ -144,16 +190,13 @@ fn write_docx(path: &Path, content: &str) -> Result<(), String> {
 "#,
     );
 
-    for line in content.lines() {
+    for line in content.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
         let escaped = escape_xml(line);
         doc_xml.push_str(&format!(
             "    <w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>\n",
             escaped
         ));
-    }
-
-    if content.is_empty() {
-        doc_xml.push_str("    <w:p/>\n");
     }
 
     doc_xml.push_str(
@@ -183,6 +226,30 @@ mod tests {
         assert_eq!(sample_text, loaded);
 
         let _ = fs::remove_file(test_path);
+    }
+
+    #[test]
+    fn test_docx_preserves_blank_lines_and_entities() {
+        let test_path = Path::new("/tmp/test_typwriter_blanks.docx");
+        let sample_text = "Birinci paragraf\n\nÜçüncü paragraf &lt;escaped&gt;\n";
+
+        assert!(save_document(test_path, sample_text).is_ok());
+        let loaded = load_document(test_path).expect("DOCX yüklenemedi");
+        assert_eq!(sample_text, loaded);
+
+        let _ = fs::remove_file(test_path);
+    }
+
+    #[test]
+    fn test_extract_word_xml_ignores_non_text_t_tags() {
+        let xml = r#"<w:document><w:body>
+            <w:p><w:r><w:t>Merhaba</w:t><w:tab/><w:t/> <w:t>Dünya</w:t></w:r></w:p>
+            <w:p/>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Hücre &amp;lt; &#65; &#x42;</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        </w:body></w:document>"#;
+
+        let extracted = extract_text_from_word_xml(xml);
+        assert_eq!(extracted, "Merhaba\tDünya\n\nHücre &lt; A B");
     }
 
     #[test]
