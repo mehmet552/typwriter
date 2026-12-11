@@ -214,6 +214,7 @@ impl SoundManager {
     }
 
     pub fn set_ambient_volume(&self, vol: f32) {
+        let vol = vol.max(0.0);
         self.ambient_volume.set(vol);
         if let Some(sink) = self.ambient_sink.borrow().as_ref() {
             sink.set_volume(vol);
@@ -226,5 +227,36 @@ impl SoundManager {
 
     pub fn is_typing_enabled(&self) -> bool {
         self.typing_enabled.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_embedded_wav_assets_decode() {
+        let assets = [
+            SOUND_KEY1,
+            SOUND_KEY2,
+            SOUND_KEY3,
+            SOUND_KEY4,
+            SOUND_KEY5,
+            SOUND_KEY6,
+            SOUND_SPACE,
+            SOUND_BACKSPACE,
+            SOUND_BELL,
+            SOUND_RETURN,
+            SOUND_FIREPLACE,
+            SOUND_NIGHT,
+            SOUND_RAIN,
+            SOUND_JAZZ,
+        ];
+        for bytes in assets {
+            let decoded = decode_wav(bytes);
+            assert!(!decoded.is_empty());
+            assert!(decoded.channels > 0);
+            assert!(decoded.sample_rate > 0);
+        }
     }
 }

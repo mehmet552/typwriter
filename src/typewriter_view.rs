@@ -17,6 +17,7 @@ pub struct TypewriterState {
     pub bell_played_on_line: bool, // Satır sonu zili çaldı mı
     pub paper_format: crate::paper_format::PaperFormat,
     pub needs_redraw: bool,
+    pub last_frame_time_us: Option<i64>,
 }
 
 impl TypewriterState {
@@ -34,6 +35,7 @@ impl TypewriterState {
             bell_played_on_line: false,
             paper_format: crate::paper_format::PaperFormat::A4,
             needs_redraw: false,
+            last_frame_time_us: None,
         }
     }
 }
@@ -368,14 +370,23 @@ pub fn create_typewriter_widget() -> (gtk4::DrawingArea, Rc<RefCell<TypewriterSt
 
     // 60 FPS Yumuşak Fizik ve Animasyon Döngüsü
     let state_tick = state.clone();
-    area.add_tick_callback(move |area, _| {
+    area.add_tick_callback(move |area, frame_clock| {
+        let now_us = frame_clock.frame_time();
         let mut st = state_tick.borrow_mut();
+        let dt_scale = match st.last_frame_time_us {
+            Some(prev) if now_us > prev => {
+                (((now_us - prev) as f64) / 1_000_000.0).clamp(0.0, 0.05) * 60.0
+            }
+            _ => 1.0,
+        };
+        st.last_frame_time_us = Some(now_us);
+
         let mut needs_redraw = st.needs_redraw;
         st.needs_redraw = false;
 
         // Çekiç vuruşunun geri çekilme hareketi (Easing)
         if st.strike_progress > 0.0 {
-            st.strike_progress -= 0.14; // Hızlı vuruş ve yaylanarak geri dönüş
+            st.strike_progress -= 0.14 * dt_scale as f32; // Hızlı vuruş ve yaylanarak geri dönüş
             if st.strike_progress <= 0.0 {
                 st.strike_progress = 0.0;
                 st.active_key_index = None;
@@ -385,17 +396,17 @@ pub fn create_typewriter_widget() -> (gtk4::DrawingArea, Rc<RefCell<TypewriterSt
 
         // Şaryo başa dönme kayması (Carriage Return)
         if st.is_returning {
-            st.return_progress -= 0.035; // ~1.2 saniyede başa dönüş (return.wav sesiyle senkronize!)
-            st.roller_roll_angle += 0.2;
+            st.return_progress -= 0.035 * dt_scale as f32; // ~0.5 saniyede başa dönüş
+            st.roller_roll_angle += 0.2 * dt_scale;
             if st.return_progress <= 0.0 {
                 st.return_progress = 0.0;
                 st.is_returning = false;
-                st.carriage_steps = 0;
                 st.return_steps = 0;
             }
             needs_redraw = true;
         }
 
+        drop(st);
         if needs_redraw {
             area.queue_draw();
         }

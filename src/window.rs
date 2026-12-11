@@ -1,11 +1,31 @@
 use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
-use std::cell::RefCell;
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::i18n::{get_strings, Language};
+
+#[derive(Clone)]
+enum SubtitleState {
+    Default,
+    Opened(String),
+    Saved(String),
+}
+
+fn apply_subtitle(title: &adw::WindowTitle, state: &SubtitleState, lang: Language) {
+    let strings = get_strings(lang);
+    match state {
+        SubtitleState::Default => title.set_subtitle(strings.subtitle_default),
+        SubtitleState::Opened(name) => {
+            title.set_subtitle(&format!("{}: {}", strings.opened_prefix, name))
+        }
+        SubtitleState::Saved(name) => {
+            title.set_subtitle(&format!("{}: {}", strings.saved_prefix, name))
+        }
+    }
+}
 
 fn show_error_dialog(parent: Option<&gtk4::Window>, title: &str, detail: &str) {
     let dialog = gtk4::AlertDialog::builder()
@@ -24,9 +44,56 @@ fn build_atmosphere_model(lang: Language) -> gtk4::StringList {
     gtk4::StringList::new(&labels.iter().map(|s| s.as_str()).collect::<Vec<_>>())
 }
 
+#[derive(Clone)]
+struct DocumentContext {
+    buffer: gtk4::TextBuffer,
+    allow_unbounded_insert: Rc<Cell<bool>>,
+    title: adw::WindowTitle,
+    subtitle_state: Rc<RefCell<SubtitleState>>,
+    current_file_path: Rc<RefCell<Option<PathBuf>>>,
+    current_lang: Rc<RefCell<Language>>,
+}
+
+fn load_path_into_editor(
+    ctx: &DocumentContext,
+    path: &Path,
+    parent: Option<&gtk4::Window>,
+) {
+    let lang = *ctx.current_lang.borrow();
+    let strings = get_strings(lang);
+    match crate::document::load_document(path) {
+        Ok(content) => {
+            ctx.allow_unbounded_insert.set(true);
+            ctx.buffer.set_text(&content);
+            ctx.allow_unbounded_insert.set(false);
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                let state = SubtitleState::Opened(name.to_string());
+                apply_subtitle(&ctx.title, &state, lang);
+                *ctx.subtitle_state.borrow_mut() = state;
+            }
+            *ctx.current_file_path.borrow_mut() = Some(path.to_path_buf());
+        }
+        Err(err) => {
+            show_error_dialog(parent, strings.open_error_title, &err);
+        }
+    }
+}
+
+pub fn open_window_with_file(app: &adw::Application, path: &Path) {
+    let (window, doc_ctx) = build_window_internal(app);
+    window.present();
+    load_path_into_editor(&doc_ctx, path, Some(window.upcast_ref()));
+}
+
 pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
+    build_window_internal(app).0
+}
+
+fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, DocumentContext) {
     let current_lang = Rc::new(RefCell::new(Language::Turkish));
     let current_file_path: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+    let subtitle_state = Rc::new(RefCell::new(SubtitleState::Default));
+    let allow_unbounded_insert = Rc::new(Cell::new(false));
 
     let current_paper_format = Rc::new(RefCell::new(crate::paper_format::PaperFormat::A4));
 
@@ -41,6 +108,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         sound_manager.clone(),
         tw_state.clone(),
         current_paper_format.clone(),
+        allow_unbounded_insert.clone(),
     );
     let clamp = adw::Clamp::new();
     clamp.set_maximum_size(current_paper_format.borrow().width_pixels());
@@ -114,6 +182,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let do_save_as = {
         let text_view = text_view.clone();
         let title = title.clone();
+        let subtitle_state = subtitle_state.clone();
         let current_file_path = current_file_path.clone();
         let current_lang = current_lang.clone();
 
@@ -134,6 +203,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
 
             let buffer = text_view.buffer();
             let title_clone = title.clone();
+            let subtitle_state_clone = subtitle_state.clone();
             let current_file_path = current_file_path.clone();
             let current_lang = current_lang.clone();
             let parent_owned = parent_win.cloned();
@@ -142,12 +212,14 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
                 if let Ok(file) = res {
                     if let Some(path) = file.path() {
                         let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-                        let strings = get_strings(*current_lang.borrow());
+                        let lang = *current_lang.borrow();
+                        let strings = get_strings(lang);
                         match crate::document::save_document(&path, text.as_str()) {
                             Ok(()) => {
                                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                                    title_clone
-                                        .set_subtitle(&format!("{}: {}", strings.saved_prefix, name));
+                                    let state = SubtitleState::Saved(name.to_string());
+                                    apply_subtitle(&title_clone, &state, lang);
+                                    *subtitle_state_clone.borrow_mut() = state;
                                 }
                                 *current_file_path.borrow_mut() = Some(path);
                             }
@@ -168,6 +240,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let do_direct_save = {
         let text_view = text_view.clone();
         let title = title.clone();
+        let subtitle_state = subtitle_state.clone();
         let current_file_path = current_file_path.clone();
         let current_lang = current_lang.clone();
         let do_save_as_clone = do_save_as.clone();
@@ -178,11 +251,14 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
                 // Mevcut açılmış dosyaya doğrudan kaydet!
                 let buffer = text_view.buffer();
                 let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-                let strings = get_strings(*current_lang.borrow());
+                let lang = *current_lang.borrow();
+                let strings = get_strings(lang);
                 match crate::document::save_document(&path, text.as_str()) {
                     Ok(()) => {
                         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                            title.set_subtitle(&format!("{}: {}", strings.saved_prefix, name));
+                            let state = SubtitleState::Saved(name.to_string());
+                            apply_subtitle(&title, &state, lang);
+                            *subtitle_state.borrow_mut() = state;
                         }
                     }
                     Err(err) => {
@@ -196,43 +272,29 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         })
     };
 
+    let doc_ctx = DocumentContext {
+        buffer: text_view.buffer(),
+        allow_unbounded_insert: allow_unbounded_insert.clone(),
+        title: title.clone(),
+        subtitle_state: subtitle_state.clone(),
+        current_file_path: current_file_path.clone(),
+        current_lang: current_lang.clone(),
+    };
+
     // Aç Olayı
-    let buffer_open = text_view.buffer();
-    let title_open = title.clone();
-    let current_file_open = current_file_path.clone();
-    let lang_open = current_lang.clone();
+    let doc_ctx_open = doc_ctx.clone();
     open_btn.connect_clicked(move |btn| {
         let dialog = gtk4::FileDialog::new();
-        let strings = get_strings(*lang_open.borrow());
+        let strings = get_strings(*doc_ctx_open.current_lang.borrow());
         dialog.set_title(strings.open_dialog_title);
         let parent = btn.root().and_downcast::<gtk4::Window>();
-        let buffer_clone = buffer_open.clone();
-        let title_clone = title_open.clone();
-        let cur_file = current_file_open.clone();
-        let lang = lang_open.clone();
-
+        let doc_ctx_cb = doc_ctx_open.clone();
         let parent_owned = parent.clone();
 
         dialog.open(parent.as_ref(), None::<&gtk4::gio::Cancellable>, move |res| {
             if let Ok(file) = res {
                 if let Some(path) = file.path() {
-                    let strings = get_strings(*lang.borrow());
-                    match crate::document::load_document(&path) {
-                        Ok(content) => {
-                            buffer_clone.set_text(&content);
-                            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                                title_clone.set_subtitle(&format!("{}: {}", strings.opened_prefix, name));
-                            }
-                            *cur_file.borrow_mut() = Some(path);
-                        }
-                        Err(err) => {
-                            show_error_dialog(
-                                parent_owned.as_ref(),
-                                strings.open_error_title,
-                                &err,
-                            );
-                        }
-                    }
+                    load_path_into_editor(&doc_ctx_cb, &path, parent_owned.as_ref());
                 }
             }
         });
@@ -257,9 +319,14 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let dropdown = gtk4::DropDown::new(Some(string_list), gtk4::Expression::NONE);
     dropdown.set_selected(0);
     dropdown.add_css_class("atmosphere-selector");
+    let is_updating_dropdown = Rc::new(Cell::new(false));
 
     let sm_clone = sound_manager.clone();
+    let is_updating_dd_notify = is_updating_dropdown.clone();
     dropdown.connect_selected_notify(move |dd| {
+        if is_updating_dd_notify.get() {
+            return;
+        }
         let idx = dd.selected() as usize;
         if let Some(&atm) = crate::atmosphere::Atmosphere::all().get(idx) {
             sm_clone.set_atmosphere(atm);
@@ -291,6 +358,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let clamp_ref = clamp.clone();
     let tv_ref = text_view.clone();
     let title_ref = title.clone();
+    let subtitle_ref = subtitle_state.clone();
     let open_btn_ref = open_btn.clone();
     let save_btn_ref = save_btn.clone();
     let save_as_ref = save_as_btn.clone();
@@ -298,7 +366,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     let settings_btn_ref = settings_btn.clone();
     let status_lbl_ref = status_bar.clone();
     let dropdown_ref = dropdown.clone();
-    let file_path_ref = current_file_path.clone();
+    let is_updating_dd_ref = is_updating_dropdown.clone();
 
     settings_btn.connect_clicked(move |btn| {
         let parent_win = btn.root().and_downcast::<adw::ApplicationWindow>();
@@ -367,13 +435,18 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         format_row.set_model(Some(&format_model));
         let cur_fmt = *pf_ref.borrow();
         format_row.set_selected(if cur_fmt == crate::paper_format::PaperFormat::Novel { 1 } else { 0 });
+        let is_updating_format_model = Rc::new(Cell::new(false));
 
         let pf_inner = pf_ref.clone();
         let tw_state_inner = tw_state_ref.clone();
         let tw_widget_inner = tw_widget_ref.clone();
         let clamp_inner = clamp_ref.clone();
         let tv_inner = tv_ref.clone();
+        let is_updating_fmt_notify = is_updating_format_model.clone();
         format_row.connect_selected_notify(move |cr| {
+            if is_updating_fmt_notify.get() {
+                return;
+            }
             let new_fmt = if cr.selected() == 1 {
                 crate::paper_format::PaperFormat::Novel
             } else {
@@ -398,6 +471,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
 
         let lang_inner = lang_ref.clone();
         let title_inner = title_ref.clone();
+        let subtitle_inner = subtitle_ref.clone();
         let open_inner = open_btn_ref.clone();
         let save_inner = save_btn_ref.clone();
         let save_as_inner = save_as_ref.clone();
@@ -406,8 +480,13 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         let status_inner = status_lbl_ref.clone();
         let tv_for_stats = tv_ref.clone();
         let dd_inner = dropdown_ref.clone();
-        let file_path_inner = file_path_ref.clone();
+        let is_updating_dd_lang = is_updating_dd_ref.clone();
         let prefs_inner = prefs.clone();
+        let group_inner = group.clone();
+        let anim_row_inner = anim_row.clone();
+        let sound_row_inner = sound_row.clone();
+        let format_row_inner = format_row.clone();
+        let is_updating_fmt_lang = is_updating_format_model.clone();
 
         lang_row.connect_selected_notify(move |cr| {
             let new_l = if cr.selected() == 1 {
@@ -419,9 +498,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             let ns = get_strings(new_l);
 
             title_inner.set_title(ns.app_title);
-            if file_path_inner.borrow().is_none() {
-                title_inner.set_subtitle(ns.subtitle_default);
-            }
+            apply_subtitle(&title_inner, &subtitle_inner.borrow(), new_l);
             open_inner.set_tooltip_text(Some(ns.open_tooltip));
             save_inner.set_tooltip_text(Some(ns.save_tooltip));
             save_as_inner.set_tooltip_text(Some(ns.save_as_tooltip));
@@ -429,10 +506,44 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
             settings_inner.set_tooltip_text(Some(ns.settings_tooltip));
             prefs_inner.set_title(Some(ns.settings_tooltip));
 
+            group_inner.set_title(if new_l == Language::Turkish {
+                "Görünüm ve Tercihler"
+            } else {
+                "Appearance & Preferences"
+            });
+            anim_row_inner.set_title(ns.animation_switch);
+            anim_row_inner.set_subtitle(if new_l == Language::Turkish {
+                "Alttaki mekanik daktilo çekiç animasyonu"
+            } else {
+                "Mechanical typewriter animation at the bottom"
+            });
+            sound_row_inner.set_title(ns.sound_switch);
+            sound_row_inner.set_subtitle(if new_l == Language::Turkish {
+                "Mekanik tuş vuruşu ve satır sonu zili"
+            } else {
+                "Mechanical keystrokes and end-of-line bell"
+            });
+            format_row_inner.set_title(ns.paper_format_label);
+            format_row_inner.set_subtitle(if new_l == Language::Turkish {
+                "Sayfa kenar boşlukları ve satır uzunluğu"
+            } else {
+                "Page margins and line length"
+            });
+            let selected_fmt = format_row_inner.selected();
+            let new_fmt_items = [ns.format_a4, ns.format_novel];
+            let new_fmt_model = gtk4::StringList::new(new_fmt_items.as_slice());
+            is_updating_fmt_lang.set(true);
+            format_row_inner.set_model(Some(&new_fmt_model));
+            format_row_inner.set_selected(selected_fmt);
+            is_updating_fmt_lang.set(false);
+            cr.set_title(ns.language_label);
+
             let selected_atm = dd_inner.selected();
             let new_atm_model = build_atmosphere_model(new_l);
+            is_updating_dd_lang.set(true);
             dd_inner.set_model(Some(&new_atm_model));
             dd_inner.set_selected(selected_atm);
+            is_updating_dd_lang.set(false);
 
             let buf = tv_for_stats.buffer();
             let (words, chars) = crate::editor::get_stats(&buf);
@@ -473,6 +584,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
 
     // Klavye kısayolları (F11: Tam Ekran, Ctrl+S: Kaydet, Ctrl+Shift+S: Farklı Kaydet, Ctrl+O: Aç)
     let key_controller = gtk4::EventControllerKey::new();
+    key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let do_save_shortcut = do_direct_save.clone();
     let do_save_as_shortcut = do_save_as.clone();
     let open_btn_shortcut = open_btn.clone();
@@ -480,8 +592,13 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
     key_controller.connect_key_pressed(move |ctrl, keyval, _, state| {
         let parent_win = ctrl.widget().and_downcast::<adw::ApplicationWindow>();
         let win_ref = parent_win.as_ref().map(|w| w.upcast_ref::<gtk4::Window>());
+        let has_other_mods = state.intersects(
+            gtk4::gdk::ModifierType::ALT_MASK
+                | gtk4::gdk::ModifierType::SUPER_MASK
+                | gtk4::gdk::ModifierType::META_MASK,
+        );
 
-        if keyval == gtk4::gdk::Key::F11 {
+        if keyval == gtk4::gdk::Key::F11 && !has_other_mods && !state.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
             if let Some(win) = &parent_win {
                 win.set_fullscreened(!win.is_fullscreen());
             }
@@ -491,7 +608,7 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
         let is_ctrl = state.contains(gtk4::gdk::ModifierType::CONTROL_MASK);
         let is_shift = state.contains(gtk4::gdk::ModifierType::SHIFT_MASK);
 
-        if is_ctrl {
+        if is_ctrl && !has_other_mods {
             if keyval == gtk4::gdk::Key::s || keyval == gtk4::gdk::Key::S {
                 if is_shift {
                     do_save_as_shortcut(win_ref);
@@ -511,5 +628,5 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
 
     text_view.grab_focus();
 
-    window
+    (window, doc_ctx)
 }

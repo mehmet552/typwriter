@@ -61,6 +61,13 @@ fn extract_text_from_word_xml(xml: &str) -> String {
             current_text.push_str(&rest[..lt_idx]);
         }
         let after_lt = &rest[lt_idx + 1..];
+        if let Some(comment_body) = after_lt.strip_prefix("!--") {
+            let Some(end_comment) = comment_body.find("-->") else {
+                break;
+            };
+            rest = &comment_body[end_comment + 3..];
+            continue;
+        }
         let Some(gt_idx) = after_lt.find('>') else {
             break;
         };
@@ -142,12 +149,42 @@ fn unescape_xml(s: &str) -> String {
     out
 }
 
+fn is_valid_xml_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+    )
+}
+
 fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if !is_valid_xml_char(ch) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn write_paragraph_runs(out: &mut String, line: &str) {
+    let mut first = true;
+    for segment in line.split('\t') {
+        if !first {
+            out.push_str("<w:tab/>");
+        }
+        first = false;
+        out.push_str("<w:t xml:space=\"preserve\">");
+        out.push_str(&escape_xml(segment));
+        out.push_str("</w:t>");
+    }
 }
 
 fn write_docx(path: &Path, content: &str) -> Result<(), String> {
@@ -192,11 +229,9 @@ fn write_docx(path: &Path, content: &str) -> Result<(), String> {
 
     for line in content.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
-        let escaped = escape_xml(line);
-        doc_xml.push_str(&format!(
-            "    <w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>\n",
-            escaped
-        ));
+        doc_xml.push_str("    <w:p><w:r>");
+        write_paragraph_runs(&mut doc_xml, line);
+        doc_xml.push_str("</w:r></w:p>\n");
     }
 
     doc_xml.push_str(
@@ -229,11 +264,12 @@ mod tests {
     }
 
     #[test]
-    fn test_docx_preserves_blank_lines_and_entities() {
+    fn test_docx_preserves_blank_lines_entities_tabs_and_strips_invalid_xml() {
         let test_path = Path::new("/tmp/test_typwriter_blanks.docx");
-        let sample_text = "Birinci paragraf\n\nÜçüncü paragraf &lt;escaped&gt;\n";
+        let sample_text = "Birinci paragraf\tsekme\n\nÜçüncü paragraf &lt;escaped&gt;\n";
+        let input_with_ctrl = "Birinci paragraf\tsekme\u{0000}\u{000B}\n\nÜçüncü paragraf &lt;escaped&gt;\n";
 
-        assert!(save_document(test_path, sample_text).is_ok());
+        assert!(save_document(test_path, input_with_ctrl).is_ok());
         let loaded = load_document(test_path).expect("DOCX yüklenemedi");
         assert_eq!(sample_text, loaded);
 
@@ -241,8 +277,9 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_word_xml_ignores_non_text_t_tags() {
+    fn test_extract_word_xml_ignores_comments_and_non_text_t_tags() {
         let xml = r#"<w:document><w:body>
+            <!-- <w:p><w:r><w:t>Yoksay</w:t></w:r></w:p> -->
             <w:p><w:r><w:t>Merhaba</w:t><w:tab/><w:t/> <w:t>Dünya</w:t></w:r></w:p>
             <w:p/>
             <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Hücre &amp;lt; &#65; &#x42;</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
