@@ -44,6 +44,23 @@ fn build_atmosphere_model(lang: Language) -> gtk4::StringList {
     gtk4::StringList::new(&labels.iter().map(|s| s.as_str()).collect::<Vec<_>>())
 }
 
+fn status_text(buffer: &gtk4::TextBuffer, lang: Language) -> String {
+    let strings = get_strings(lang);
+    let (words, chars) = crate::editor::get_stats(buffer);
+    let cursor = buffer.iter_at_mark(&buffer.get_insert());
+    format!(
+        "{}: {} | {}: {} | {}: {} | {}: {}",
+        strings.words_label,
+        words,
+        strings.chars_label,
+        chars,
+        strings.line_label,
+        cursor.line() + 1,
+        strings.column_label,
+        cursor.line_offset() + 1
+    )
+}
+
 #[derive(Clone)]
 struct DocumentContext {
     buffer: gtk4::TextBuffer,
@@ -134,7 +151,7 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
     overlay.set_child(Some(&scrolled));
     overlay.add_overlay(&glow);
 
-    let status_bar = gtk4::Label::new(Some("Kelimeler: 0 | Karakterler: 0"));
+    let status_bar = gtk4::Label::new(Some("Kelimeler: 0 | Karakterler: 0 | Satır: 1 | Sütun: 1"));
     status_bar.add_css_class("status-bar");
     status_bar.set_halign(gtk4::Align::Center);
 
@@ -142,12 +159,14 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
     let status_clone = status_bar.clone();
     let lang_for_stats = current_lang.clone();
     buffer.connect_changed(move |buf| {
-        let (words, chars) = crate::editor::get_stats(buf);
-        let strings = get_strings(*lang_for_stats.borrow());
-        status_clone.set_label(&format!(
-            "{}: {} | {}: {}",
-            strings.words_label, words, strings.chars_label, chars
-        ));
+        status_clone.set_label(&status_text(buf, *lang_for_stats.borrow()));
+    });
+    let status_cursor = status_bar.clone();
+    let lang_for_cursor = current_lang.clone();
+    buffer.connect_mark_set(move |buf, _, mark| {
+        if mark.name().as_deref() == Some("insert") {
+            status_cursor.set_label(&status_text(buf, *lang_for_cursor.borrow()));
+        }
     });
 
     // Ana dikey düzen
@@ -546,11 +565,7 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
             is_updating_dd_lang.set(false);
 
             let buf = tv_for_stats.buffer();
-            let (words, chars) = crate::editor::get_stats(&buf);
-            status_inner.set_label(&format!(
-                "{}: {} | {}: {}",
-                ns.words_label, words, ns.chars_label, chars
-            ));
+            status_inner.set_label(&status_text(&buf, new_l));
         });
         group.add(&lang_row);
 
