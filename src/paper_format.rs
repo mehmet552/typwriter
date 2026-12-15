@@ -1,21 +1,21 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaperFormat {
-    A4,    // A4 standart sayfa (11 punto, satır başına yaklaşık 76 karakter)
+    A4,    // A4 standard page
+    A5,    // A5 standard page
     Novel, // Roman / Kitap Formatı (Genişlik: 600px, Satır: ~44 karakter)
 }
 
 impl PaperFormat {
-    const PAGE_LINE_CAPACITY: usize = 60;
-
     #[allow(dead_code)]
     pub fn all() -> Vec<PaperFormat> {
-        vec![PaperFormat::A4, PaperFormat::Novel]
+        vec![PaperFormat::A4, PaperFormat::A5, PaperFormat::Novel]
     }
 
     #[allow(dead_code)]
     pub fn label_tr(&self) -> &'static str {
         match self {
             PaperFormat::A4 => "A4 Sayfa (~76 karakter/satır)",
+            PaperFormat::A5 => "A5 Sayfa (~54 karakter/satır)",
             PaperFormat::Novel => "Roman / Kitap (~44 Karakter)",
         }
     }
@@ -24,6 +24,7 @@ impl PaperFormat {
     pub fn label_en(&self) -> &'static str {
         match self {
             PaperFormat::A4 => "A4 Page (~76 chars/line)",
+            PaperFormat::A5 => "A5 Page (~54 chars/line)",
             PaperFormat::Novel => "Novel / Book (~44 Chars)",
         }
     }
@@ -31,6 +32,7 @@ impl PaperFormat {
     pub fn width_pixels(&self) -> i32 {
         match self {
             PaperFormat::A4 => 800,
+            PaperFormat::A5 => 566,
             PaperFormat::Novel => 600,
         }
     }
@@ -38,12 +40,17 @@ impl PaperFormat {
     pub fn line_capacity(&self) -> usize {
         match self {
             PaperFormat::A4 => 76,
+            PaperFormat::A5 => 54,
             PaperFormat::Novel => 44,
         }
     }
 
     pub fn page_line_capacity(&self) -> usize {
-        Self::PAGE_LINE_CAPACITY
+        match self {
+            PaperFormat::A4 => 60,
+            PaperFormat::A5 => 42,
+            PaperFormat::Novel => 60,
+        }
     }
 
     pub fn page_capacity(&self) -> usize {
@@ -54,6 +61,7 @@ impl PaperFormat {
     pub fn bell_trigger_col(&self) -> usize {
         match self {
             PaperFormat::A4 => 70, // Satır sonuna 6 karakter kala daktilo uyarı zili çalar
+            PaperFormat::A5 => 48,
             PaperFormat::Novel => 38,
         }
     }

@@ -113,6 +113,7 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
     let allow_unbounded_insert = Rc::new(Cell::new(false));
 
     let current_paper_format = Rc::new(RefCell::new(crate::paper_format::PaperFormat::A4));
+    let current_font_size = Rc::new(Cell::new(11u8));
 
     let sound_manager = Rc::new(crate::sound_manager::SoundManager::new());
 
@@ -373,6 +374,7 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
     let tw_state_ref = tw_state.clone();
     let sm_ref = sound_manager.clone();
     let pf_ref = current_paper_format.clone();
+    let font_size_ref = current_font_size.clone();
     let lang_ref = current_lang.clone();
     let clamp_ref = clamp.clone();
     let tv_ref = text_view.clone();
@@ -396,7 +398,7 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
             .modal(true)
             .title(s.settings_tooltip)
             .default_width(520)
-            .default_height(420)
+            .default_height(500)
             .build();
 
         if let Some(win) = &parent_win {
@@ -449,11 +451,15 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
         } else {
             "Page margins and line length"
         });
-        let format_items = [s.format_a4, s.format_novel];
+        let format_items = [s.format_a4, s.format_a5, s.format_novel];
         let format_model = gtk4::StringList::new(format_items.as_slice());
         format_row.set_model(Some(&format_model));
         let cur_fmt = *pf_ref.borrow();
-        format_row.set_selected(if cur_fmt == crate::paper_format::PaperFormat::Novel { 1 } else { 0 });
+        format_row.set_selected(match cur_fmt {
+            crate::paper_format::PaperFormat::A4 => 0,
+            crate::paper_format::PaperFormat::A5 => 1,
+            crate::paper_format::PaperFormat::Novel => 2,
+        });
         let is_updating_format_model = Rc::new(Cell::new(false));
 
         let pf_inner = pf_ref.clone();
@@ -466,10 +472,10 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
             if is_updating_fmt_notify.get() {
                 return;
             }
-            let new_fmt = if cr.selected() == 1 {
-                crate::paper_format::PaperFormat::Novel
-            } else {
-                crate::paper_format::PaperFormat::A4
+            let new_fmt = match cr.selected() {
+                1 => crate::paper_format::PaperFormat::A5,
+                2 => crate::paper_format::PaperFormat::Novel,
+                _ => crate::paper_format::PaperFormat::A4,
             };
             *pf_inner.borrow_mut() = new_fmt;
             tw_state_inner.borrow_mut().paper_format = new_fmt;
@@ -477,8 +483,41 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
             clamp_inner.set_maximum_size(new_fmt.width_pixels());
             clamp_inner.set_tightening_threshold(new_fmt.width_pixels());
             tv_inner.set_width_request(new_fmt.width_pixels());
+            let side_margin = if new_fmt == crate::paper_format::PaperFormat::A5 {
+                42
+            } else {
+                55
+            };
+            tv_inner.set_left_margin(side_margin);
+            tv_inner.set_right_margin(side_margin);
         });
         group.add(&format_row);
+
+        let font_row = adw::ComboRow::new();
+        font_row.set_title(s.font_size_label);
+        let font_sizes = ["10 pt", "11 pt", "12 pt", "14 pt", "16 pt"];
+        let font_model = gtk4::StringList::new(&font_sizes);
+        font_row.set_model(Some(&font_model));
+        font_row.set_selected(
+            [10u8, 11, 12, 14, 16]
+                .iter()
+                .position(|size| *size == font_size_ref.get())
+                .unwrap_or(1) as u32,
+        );
+        let tv_for_font = tv_ref.clone();
+        let current_font_size_for_row = font_size_ref.clone();
+        font_row.connect_selected_notify(move |row| {
+            let size = [10, 11, 12, 14, 16]
+                .get(row.selected() as usize)
+                .copied()
+                .unwrap_or(11);
+            current_font_size_for_row.set(size);
+            for old_size in [10, 11, 12, 14, 16] {
+                tv_for_font.remove_css_class(&format!("font-size-{old_size}"));
+            }
+            tv_for_font.add_css_class(&format!("font-size-{size}"));
+        });
+        group.add(&font_row);
 
         // 4. Dil (Türkçe / English)
         let lang_row = adw::ComboRow::new();
@@ -505,6 +544,7 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
         let anim_row_inner = anim_row.clone();
         let sound_row_inner = sound_row.clone();
         let format_row_inner = format_row.clone();
+        let font_row_inner = font_row.clone();
         let is_updating_fmt_lang = is_updating_format_model.clone();
 
         lang_row.connect_selected_notify(move |cr| {
@@ -548,8 +588,9 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
             } else {
                 "Page margins and line length"
             });
+            font_row_inner.set_title(ns.font_size_label);
             let selected_fmt = format_row_inner.selected();
-            let new_fmt_items = [ns.format_a4, ns.format_novel];
+            let new_fmt_items = [ns.format_a4, ns.format_a5, ns.format_novel];
             let new_fmt_model = gtk4::StringList::new(new_fmt_items.as_slice());
             is_updating_fmt_lang.set(true);
             format_row_inner.set_model(Some(&new_fmt_model));

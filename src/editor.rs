@@ -246,6 +246,7 @@ pub fn create_editor(
     text_view.set_bottom_margin(45);
     text_view.add_css_class("typewriter-paper");
     text_view.add_css_class("typewriter-sheet");
+    text_view.add_css_class("font-size-11");
     text_view.set_monospace(true);
     text_view.set_cursor_visible(true);
     text_view.set_vexpand(true);
