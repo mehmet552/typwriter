@@ -124,6 +124,21 @@ pub fn create_typewriter_widget() -> (gtk4::DrawingArea, Rc<RefCell<TypewriterSt
         cr.rectangle(roller_x + roller_w, platen_y + 4.0, 12.0, platen_h - 8.0);
         let _ = cr.fill();
 
+        // Topuz üzerindeki dönen tırtık çizgileri (roller_roll_angle ile senkronize)
+        let knob_h = platen_h - 8.0;
+        let knob_top = platen_y + 4.0;
+        cr.set_source_rgb(0.28, 0.28, 0.34);
+        cr.set_line_width(1.2);
+        for i in 0..4 {
+            let phase = (st.roller_roll_angle + (i as f64) * (PI / 2.0)).sin();
+            let ridge_y = knob_top + knob_h * 0.5 + phase * (knob_h * 0.42);
+            cr.move_to(roller_x - 11.0, ridge_y);
+            cr.line_to(roller_x - 1.0, ridge_y);
+            cr.move_to(roller_x + roller_w + 1.0, ridge_y);
+            cr.line_to(roller_x + roller_w + 11.0, ridge_y);
+        }
+        let _ = cr.stroke();
+
         // Sol satır atlama ve şaryo başa kaydırma kolu (Carriage Return Lever)
         let lever_angle = if st.is_returning { 0.35 } else { 0.0 };
         if cr.save().is_ok() {

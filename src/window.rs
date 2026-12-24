@@ -14,17 +14,37 @@ enum SubtitleState {
     Saved(String),
 }
 
-fn apply_subtitle(title: &adw::WindowTitle, state: &SubtitleState, lang: Language) {
+fn apply_subtitle(title: &adw::WindowTitle, state: &SubtitleState, lang: Language, is_dirty: bool) {
     let strings = get_strings(lang);
+    let prefix = if is_dirty { "• " } else { "" };
     match state {
-        SubtitleState::Default => title.set_subtitle(strings.subtitle_default),
+        SubtitleState::Default => title.set_subtitle(&format!("{}{}", prefix, strings.subtitle_default)),
         SubtitleState::Opened(name) => {
-            title.set_subtitle(&format!("{}: {}", strings.opened_prefix, name))
+            title.set_subtitle(&format!("{}{}: {}", prefix, strings.opened_prefix, name))
         }
         SubtitleState::Saved(name) => {
-            title.set_subtitle(&format!("{}: {}", strings.saved_prefix, name))
+            title.set_subtitle(&format!("{}{}: {}", prefix, strings.saved_prefix, name))
         }
     }
+}
+
+fn build_file_filters(lang: Language) -> gtk4::gio::ListStore {
+    let strings = get_strings(lang);
+    let store = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+
+    let doc_filter = gtk4::FileFilter::new();
+    doc_filter.set_name(Some(strings.file_filter_supported));
+    doc_filter.add_pattern("*.docx");
+    doc_filter.add_pattern("*.txt");
+    doc_filter.add_pattern("*.md");
+    store.append(&doc_filter);
+
+    let all_filter = gtk4::FileFilter::new();
+    all_filter.set_name(Some(strings.file_filter_all));
+    all_filter.add_pattern("*");
+    store.append(&all_filter);
+
+    store
 }
 
 fn show_error_dialog(parent: Option<&gtk4::Window>, title: &str, detail: &str) {
@@ -65,6 +85,8 @@ fn status_text(buffer: &gtk4::TextBuffer, lang: Language) -> String {
 struct DocumentContext {
     buffer: gtk4::TextBuffer,
     allow_unbounded_insert: Rc<Cell<bool>>,
+    is_loading_document: Rc<Cell<bool>>,
+    is_dirty: Rc<Cell<bool>>,
     title: adw::WindowTitle,
     subtitle_state: Rc<RefCell<SubtitleState>>,
     current_file_path: Rc<RefCell<Option<PathBuf>>>,
@@ -80,12 +102,15 @@ fn load_path_into_editor(
     let strings = get_strings(lang);
     match crate::document::load_document(path) {
         Ok(content) => {
+            ctx.is_loading_document.set(true);
             ctx.allow_unbounded_insert.set(true);
             ctx.buffer.set_text(&content);
             ctx.allow_unbounded_insert.set(false);
+            ctx.is_loading_document.set(false);
+            ctx.is_dirty.set(false);
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                 let state = SubtitleState::Opened(name.to_string());
-                apply_subtitle(&ctx.title, &state, lang);
+                apply_subtitle(&ctx.title, &state, lang, false);
                 *ctx.subtitle_state.borrow_mut() = state;
             }
             *ctx.current_file_path.borrow_mut() = Some(path.to_path_buf());
@@ -111,6 +136,8 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
     let current_file_path: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
     let subtitle_state = Rc::new(RefCell::new(SubtitleState::Default));
     let allow_unbounded_insert = Rc::new(Cell::new(false));
+    let is_loading_document = Rc::new(Cell::new(false));
+    let is_dirty = Rc::new(Cell::new(false));
 
     let current_paper_format = Rc::new(RefCell::new(crate::paper_format::PaperFormat::A4));
     let current_font_size = Rc::new(Cell::new(11u8));
@@ -156,11 +183,27 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
     status_bar.add_css_class("status-bar");
     status_bar.set_halign(gtk4::Align::Center);
 
+    let header = adw::HeaderBar::new();
+    header.add_css_class("flat");
+
+    let strings = get_strings(*current_lang.borrow());
+    let title = adw::WindowTitle::new(strings.app_title, strings.subtitle_default);
+    header.set_title_widget(Some(&title));
+
     let buffer = text_view.buffer();
     let status_clone = status_bar.clone();
     let lang_for_stats = current_lang.clone();
+    let is_loading_for_dirty = is_loading_document.clone();
+    let is_dirty_for_buf = is_dirty.clone();
+    let title_for_dirty = title.clone();
+    let subtitle_for_dirty = subtitle_state.clone();
     buffer.connect_changed(move |buf| {
-        status_clone.set_label(&status_text(buf, *lang_for_stats.borrow()));
+        let lang = *lang_for_stats.borrow();
+        status_clone.set_label(&status_text(buf, lang));
+        if !is_loading_for_dirty.get() && !is_dirty_for_buf.get() {
+            is_dirty_for_buf.set(true);
+            apply_subtitle(&title_for_dirty, &subtitle_for_dirty.borrow(), lang, true);
+        }
     });
     let status_cursor = status_bar.clone();
     let lang_for_cursor = current_lang.clone();
@@ -175,13 +218,6 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
     main_box.append(&overlay);
     main_box.append(&tw_widget); // Alttaki daktilo animasyon mekanizması
     main_box.append(&status_bar);
-
-    let header = adw::HeaderBar::new();
-    header.add_css_class("flat");
-
-    let strings = get_strings(*current_lang.borrow());
-    let title = adw::WindowTitle::new(strings.app_title, strings.subtitle_default);
-    header.set_title_widget(Some(&title));
 
     // 1. Belge Aç Butonu
     let open_btn = gtk4::Button::from_icon_name("document-open-symbolic");
@@ -205,11 +241,15 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
         let subtitle_state = subtitle_state.clone();
         let current_file_path = current_file_path.clone();
         let current_lang = current_lang.clone();
+        let is_dirty = is_dirty.clone();
 
         Rc::new(move |parent_win: Option<&gtk4::Window>| {
             let dialog = gtk4::FileDialog::new();
-            let strings = get_strings(*current_lang.borrow());
+            let lang = *current_lang.borrow();
+            let strings = get_strings(lang);
             dialog.set_title(strings.save_dialog_title);
+            let filters = build_file_filters(lang);
+            dialog.set_filters(Some(&filters));
 
             let initial_name = current_file_path
                 .borrow()
@@ -226,6 +266,7 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
             let subtitle_state_clone = subtitle_state.clone();
             let current_file_path = current_file_path.clone();
             let current_lang = current_lang.clone();
+            let is_dirty_clone = is_dirty.clone();
             let parent_owned = parent_win.cloned();
 
             dialog.save(parent_win, None::<&gtk4::gio::Cancellable>, move |res| {
@@ -236,9 +277,10 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
                         let strings = get_strings(lang);
                         match crate::document::save_document(&path, text.as_str()) {
                             Ok(()) => {
+                                is_dirty_clone.set(false);
                                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                                     let state = SubtitleState::Saved(name.to_string());
-                                    apply_subtitle(&title_clone, &state, lang);
+                                    apply_subtitle(&title_clone, &state, lang, false);
                                     *subtitle_state_clone.borrow_mut() = state;
                                 }
                                 *current_file_path.borrow_mut() = Some(path);
@@ -264,6 +306,7 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
         let current_file_path = current_file_path.clone();
         let current_lang = current_lang.clone();
         let do_save_as_clone = do_save_as.clone();
+        let is_dirty = is_dirty.clone();
 
         Rc::new(move |parent_win: Option<&gtk4::Window>| {
             let path_opt = current_file_path.borrow().clone();
@@ -275,9 +318,10 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
                 let strings = get_strings(lang);
                 match crate::document::save_document(&path, text.as_str()) {
                     Ok(()) => {
+                        is_dirty.set(false);
                         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                             let state = SubtitleState::Saved(name.to_string());
-                            apply_subtitle(&title, &state, lang);
+                            apply_subtitle(&title, &state, lang, false);
                             *subtitle_state.borrow_mut() = state;
                         }
                     }
@@ -295,6 +339,8 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
     let doc_ctx = DocumentContext {
         buffer: text_view.buffer(),
         allow_unbounded_insert: allow_unbounded_insert.clone(),
+        is_loading_document: is_loading_document.clone(),
+        is_dirty: is_dirty.clone(),
         title: title.clone(),
         subtitle_state: subtitle_state.clone(),
         current_file_path: current_file_path.clone(),
@@ -305,8 +351,11 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
     let doc_ctx_open = doc_ctx.clone();
     open_btn.connect_clicked(move |btn| {
         let dialog = gtk4::FileDialog::new();
-        let strings = get_strings(*doc_ctx_open.current_lang.borrow());
+        let lang = *doc_ctx_open.current_lang.borrow();
+        let strings = get_strings(lang);
         dialog.set_title(strings.open_dialog_title);
+        let filters = build_file_filters(lang);
+        dialog.set_filters(Some(&filters));
         let parent = btn.root().and_downcast::<gtk4::Window>();
         let doc_ctx_cb = doc_ctx_open.clone();
         let parent_owned = parent.clone();
@@ -388,6 +437,7 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
     let status_lbl_ref = status_bar.clone();
     let dropdown_ref = dropdown.clone();
     let is_updating_dd_ref = is_updating_dropdown.clone();
+    let is_dirty_for_settings = is_dirty.clone();
 
     settings_btn.connect_clicked(move |btn| {
         let parent_win = btn.root().and_downcast::<adw::ApplicationWindow>();
@@ -443,6 +493,22 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
         });
         group.add(&sound_row);
 
+        // 2b. Atmosfer Ses Seviyesi
+        let vol_row = adw::ActionRow::new();
+        vol_row.set_title(s.ambient_volume_label);
+        vol_row.set_subtitle(s.ambient_volume_subtitle);
+        let vol_scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 1.0, 0.05);
+        vol_scale.set_value(sm_ref.ambient_volume() as f64);
+        vol_scale.set_draw_value(false);
+        vol_scale.set_width_request(150);
+        vol_scale.set_valign(gtk4::Align::Center);
+        let sm_for_vol = sm_ref.clone();
+        vol_scale.connect_value_changed(move |sc| {
+            sm_for_vol.set_ambient_volume(sc.value() as f32);
+        });
+        vol_row.add_suffix(&vol_scale);
+        group.add(&vol_row);
+
         // 3. Kağıt Formatı (A4 / Roman)
         let format_row = adw::ComboRow::new();
         format_row.set_title(s.paper_format_label);
@@ -496,7 +562,7 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
         let font_row = adw::ComboRow::new();
         font_row.set_title(s.font_size_label);
         let font_sizes = ["10 pt", "11 pt", "12 pt", "14 pt", "16 pt"];
-        let font_model = gtk4::StringList::new(&font_sizes);
+        let font_model = gtk4::StringList::new(font_sizes.as_slice());
         font_row.set_model(Some(&font_model));
         font_row.set_selected(
             [10u8, 11, 12, 14, 16]
@@ -545,7 +611,9 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
         let sound_row_inner = sound_row.clone();
         let format_row_inner = format_row.clone();
         let font_row_inner = font_row.clone();
+        let vol_row_inner = vol_row.clone();
         let is_updating_fmt_lang = is_updating_format_model.clone();
+        let is_dirty_lang = is_dirty_for_settings.clone();
 
         lang_row.connect_selected_notify(move |cr| {
             let new_l = if cr.selected() == 1 {
@@ -557,13 +625,15 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
             let ns = get_strings(new_l);
 
             title_inner.set_title(ns.app_title);
-            apply_subtitle(&title_inner, &subtitle_inner.borrow(), new_l);
+            apply_subtitle(&title_inner, &subtitle_inner.borrow(), new_l, is_dirty_lang.get());
             open_inner.set_tooltip_text(Some(ns.open_tooltip));
             save_inner.set_tooltip_text(Some(ns.save_tooltip));
             save_as_inner.set_tooltip_text(Some(ns.save_as_tooltip));
             fs_inner.set_tooltip_text(Some(ns.fullscreen_tooltip));
             settings_inner.set_tooltip_text(Some(ns.settings_tooltip));
             prefs_inner.set_title(Some(ns.settings_tooltip));
+            vol_row_inner.set_title(ns.ambient_volume_label);
+            vol_row_inner.set_subtitle(ns.ambient_volume_subtitle);
 
             group_inner.set_title(if new_l == Language::Turkish {
                 "Görünüm ve Tercihler"
@@ -681,6 +751,50 @@ fn build_window_internal(app: &adw::Application) -> (adw::ApplicationWindow, Doc
         gtk4::glib::Propagation::Proceed
     });
     window.add_controller(key_controller);
+
+    // Kapatmadan önce kaydedilmemiş değişiklik uyarısı
+    let is_dirty_close = is_dirty.clone();
+    let lang_close = current_lang.clone();
+    let do_save_close = do_direct_save.clone();
+    let current_file_close = current_file_path.clone();
+    window.connect_close_request(move |win| {
+        if !is_dirty_close.get() {
+            return gtk4::glib::Propagation::Proceed;
+        }
+        let s = get_strings(*lang_close.borrow());
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(s.unsaved_title)
+            .detail(s.unsaved_detail)
+            .buttons([s.btn_cancel, s.btn_discard, s.btn_save])
+            .cancel_button(0)
+            .default_button(2)
+            .build();
+
+        let win_clone = win.clone();
+        let is_dirty_cb = is_dirty_close.clone();
+        let do_save_cb = do_save_close.clone();
+        let has_path = current_file_close.borrow().is_some();
+
+        dialog.choose(
+            Some(win),
+            None::<&gtk4::gio::Cancellable>,
+            move |res| match res {
+                Ok(1) => {
+                    is_dirty_cb.set(false);
+                    win_clone.close();
+                }
+                Ok(2) => {
+                    do_save_cb(Some(win_clone.upcast_ref()));
+                    if has_path && !is_dirty_cb.get() {
+                        win_clone.close();
+                    }
+                }
+                _ => {}
+            },
+        );
+        gtk4::glib::Propagation::Stop
+    });
 
     text_view.grab_focus();
 

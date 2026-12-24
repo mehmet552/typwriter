@@ -214,11 +214,15 @@ impl SoundManager {
     }
 
     pub fn set_ambient_volume(&self, vol: f32) {
-        let vol = vol.max(0.0);
+        let vol = vol.clamp(0.0, 1.0);
         self.ambient_volume.set(vol);
         if let Some(sink) = self.ambient_sink.borrow().as_ref() {
             sink.set_volume(vol);
         }
+    }
+
+    pub fn ambient_volume(&self) -> f32 {
+        self.ambient_volume.get()
     }
 
     pub fn set_typing_enabled(&self, enabled: bool) {

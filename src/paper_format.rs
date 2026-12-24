@@ -77,4 +77,15 @@ mod tests {
         assert_eq!(PaperFormat::A4.page_line_capacity(), 60);
         assert_eq!(PaperFormat::A4.page_capacity(), 4_560);
     }
+
+    #[test]
+    fn a5_and_novel_capacities_are_consistent() {
+        assert_eq!(PaperFormat::A5.line_capacity(), 54);
+        assert_eq!(PaperFormat::A5.page_line_capacity(), 42);
+        assert_eq!(PaperFormat::A5.page_capacity(), 2_268);
+
+        assert_eq!(PaperFormat::Novel.line_capacity(), 44);
+        assert_eq!(PaperFormat::Novel.page_line_capacity(), 60);
+        assert_eq!(PaperFormat::Novel.page_capacity(), 2_640);
+    }
 }

@@ -51,6 +51,15 @@ pub struct Strings {
     pub font_size_label: &'static str,
     pub open_error_title: &'static str,
     pub save_error_title: &'static str,
+    pub ambient_volume_label: &'static str,
+    pub ambient_volume_subtitle: &'static str,
+    pub file_filter_supported: &'static str,
+    pub file_filter_all: &'static str,
+    pub unsaved_title: &'static str,
+    pub unsaved_detail: &'static str,
+    pub btn_cancel: &'static str,
+    pub btn_discard: &'static str,
+    pub btn_save: &'static str,
 }
 
 pub fn get_strings(lang: Language) -> Strings {
@@ -87,6 +96,15 @@ pub fn get_strings(lang: Language) -> Strings {
             font_size_label: "Yazı puntosu",
             open_error_title: "Belge Açılamadı",
             save_error_title: "Belge Kaydedilemedi",
+            ambient_volume_label: "Atmosfer Ses Seviyesi",
+            ambient_volume_subtitle: "Ortam seslerinin ses düzeyi",
+            file_filter_supported: "Desteklenen Belgeler (.docx, .txt, .md)",
+            file_filter_all: "Tüm Dosyalar",
+            unsaved_title: "Kaydedilmemiş Değişiklikler",
+            unsaved_detail: "Kapatmadan önce değişikliklerinizi kaydetmek ister misiniz?",
+            btn_cancel: "İptal",
+            btn_discard: "Kaydetme",
+            btn_save: "Kaydet",
         },
         Language::English => Strings {
             app_title: "Typwriter",
@@ -120,6 +138,15 @@ pub fn get_strings(lang: Language) -> Strings {
             font_size_label: "Font size",
             open_error_title: "Could Not Open Document",
             save_error_title: "Could Not Save Document",
+            ambient_volume_label: "Ambient Volume",
+            ambient_volume_subtitle: "Volume level for background atmosphere sounds",
+            file_filter_supported: "Supported Documents (.docx, .txt, .md)",
+            file_filter_all: "All Files",
+            unsaved_title: "Unsaved Changes",
+            unsaved_detail: "Do you want to save your changes before closing?",
+            btn_cancel: "Cancel",
+            btn_discard: "Discard",
+            btn_save: "Save",
         },
     }
 }
