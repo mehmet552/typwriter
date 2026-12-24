@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>com.github.mehmet.typwriter</id>
+  <launchable type="desktop-id">com.github.mehmet.typwriter.desktop</launchable>
   <name>Typwriter</name>
   <summary>Daktilo temalı odaklanma yazma uygulaması</summary>
   <metadata_license>CC0-1.0</metadata_license>
@@ -14,6 +15,16 @@
   <url type="bugtracker">https://github.com/mehmet552/typwriter/issues</url>
   <developer_name>Mehmet</developer_name>
   <content_rating type="oars-1.1" />
+  <screenshots>
+    <screenshot type="default">
+      <caption>Typwriter main writing interface</caption>
+      <image>https://github.com/user-attachments/assets/30648351-9eee-48cf-a66f-b14a27454aaf</image>
+    </screenshot>
+    <screenshot>
+      <caption>Typwriter atmosphere theme and settings</caption>
+      <image>https://github.com/user-attachments/assets/e69dd60d-d00b-4418-948e-e8b2469c1c07</image>
+    </screenshot>
+  </screenshots>
   <releases>
     <release version="1.0.0" date="2026-10-04">
       <description>

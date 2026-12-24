@@ -56,37 +56,22 @@ fn fits_without_clamping(
     text: &str,
     prefix_chars: usize,
     suffix_chars: usize,
-    current_total_chars: usize,
-    current_lines: usize,
     format: crate::paper_format::PaperFormat,
 ) -> bool {
     if text.contains('\r') {
         return false;
     }
     let line_cap = format.line_capacity();
-    let page_line_cap = format.page_line_capacity();
-    let page_cap = format.page_capacity();
-
-    let inserted_chars = text.chars().count();
-    if current_total_chars + inserted_chars > page_cap {
-        return false;
-    }
 
     let mut segments = text.split('\n');
     let first = segments.next().unwrap_or("");
     let mut prev_len = prefix_chars + first.chars().count();
-    let mut extra_lines = 0usize;
 
     for seg in segments {
         if prev_len > line_cap {
             return false;
         }
-        extra_lines += 1;
         prev_len = seg.chars().count();
-    }
-
-    if current_lines + extra_lines > page_line_cap {
-        return false;
     }
 
     prev_len + suffix_chars <= line_cap
@@ -96,64 +81,33 @@ fn fit_text_to_capacity(
     text: &str,
     prefix_chars: usize,
     suffix_chars: usize,
-    current_total_chars: usize,
-    current_lines: usize,
     format: crate::paper_format::PaperFormat,
 ) -> Option<String> {
-    if fits_without_clamping(
-        text,
-        prefix_chars,
-        suffix_chars,
-        current_total_chars,
-        current_lines,
-        format,
-    ) {
+    if fits_without_clamping(text, prefix_chars, suffix_chars, format) {
         return None;
     }
 
     let line_cap = format.line_capacity();
-    let page_line_cap = format.page_line_capacity();
-    let page_cap = format.page_capacity();
-
-    let remaining_chars = page_cap.saturating_sub(current_total_chars);
-    let remaining_newlines = page_line_cap.saturating_sub(current_lines);
     let is_single_char = text.chars().count() == 1;
 
     let mut out = String::new();
     let mut cur_line_len = prefix_chars;
-    let mut used_newlines = 0usize;
-    let mut used_chars = 0usize;
 
     for ch in text.chars() {
         if ch == '\r' {
             continue;
         }
-        if used_chars >= remaining_chars {
-            break;
-        }
         if ch == '\n' {
-            if used_newlines < remaining_newlines {
-                out.push('\n');
-                cur_line_len = 0;
-                used_newlines += 1;
-                used_chars += 1;
-            } else {
-                break;
-            }
+            out.push('\n');
+            cur_line_len = 0;
         } else if cur_line_len < line_cap {
             out.push(ch);
             cur_line_len += 1;
-            used_chars += 1;
-        } else if !is_single_char
-            && used_newlines < remaining_newlines
-            && used_chars + 1 < remaining_chars
-        {
+        } else if !is_single_char {
             // Wrap long pasted lines instead of dropping text mid-paste
             out.push('\n');
             out.push(ch);
             cur_line_len = 1;
-            used_newlines += 1;
-            used_chars += 2;
         } else {
             break;
         }
@@ -211,15 +165,11 @@ fn install_insert_limit_handler(
             line_end.forward_to_line_end();
         }
         let suffix_chars = (line_end.line_offset() - location.line_offset()).max(0) as usize;
-        let total_chars = buf.char_count().max(0) as usize;
-        let total_lines = buf.line_count().max(1) as usize;
 
         if let Some(fitted) = fit_text_to_capacity(
             text,
             prefix_chars,
             suffix_chars,
-            total_chars,
-            total_lines,
             format,
         ) {
             buf.stop_signal_emission_by_name("insert-text");
@@ -240,8 +190,9 @@ pub fn create_editor(
 ) -> gtk4::TextView {
     let text_view = gtk4::TextView::new();
     text_view.set_wrap_mode(gtk4::WrapMode::Char);
-    text_view.set_left_margin(55);
-    text_view.set_right_margin(55);
+    let init_fmt = *paper_format.borrow();
+    text_view.set_left_margin(init_fmt.side_margin_pixels());
+    text_view.set_right_margin(init_fmt.side_margin_pixels());
     text_view.set_top_margin(45);
     text_view.set_bottom_margin(45);
     text_view.add_css_class("typewriter-paper");
@@ -251,7 +202,7 @@ pub fn create_editor(
     text_view.set_cursor_visible(true);
     text_view.set_vexpand(true);
     text_view.set_halign(gtk4::Align::Center);
-    text_view.set_width_request(paper_format.borrow().width_pixels());
+    text_view.set_size_request(init_fmt.width_pixels(), init_fmt.min_height_pixels());
 
     let buffer = text_view.buffer();
     install_insert_limit_handler(&buffer, &paper_format, &allow_unbounded_insert);
@@ -295,26 +246,15 @@ pub fn create_editor(
         }
 
         let capacity = pf_clone.borrow().line_capacity();
-        let page_capacity = pf_clone.borrow().page_capacity();
-        let page_line_capacity = pf_clone.borrow().page_line_capacity();
 
         let buf = tv_clone.buffer();
         let (line_text, cur_line_col) = current_line_and_col(&buf);
         let current_line_len = line_text.chars().count();
-        let (selected_chars, selected_line_breaks, resulting_line_len, new_col) =
+        let (_, _, resulting_line_len, new_col) =
             line_len_after_selection(&buf, current_line_len);
-        let chars_after_selection = (buf.char_count().max(0) as usize).saturating_sub(selected_chars);
-        let lines_after_selection =
-            (buf.line_count().max(1) as usize).saturating_sub(selected_line_breaks);
 
         match keyval {
             gtk4::gdk::Key::Return | gtk4::gdk::Key::KP_Enter => {
-                if lines_after_selection >= page_line_capacity
-                    || chars_after_selection >= page_capacity
-                {
-                    return gtk4::glib::Propagation::Stop;
-                }
-
                 sm.play_enter();
                 let mut st = tw.borrow_mut();
                 st.is_returning = true;
@@ -344,7 +284,7 @@ pub fn create_editor(
             gtk4::gdk::Key::space | gtk4::gdk::Key::KP_Space => {
                 // Tik sesinden sonra (satır kapasitesine ulaşıldığında):
                 // KİLİTLE! Otomatik alt satıra geçmeden yazmayı durdur. Enter şart!
-                if resulting_line_len >= capacity || chars_after_selection >= page_capacity {
+                if resulting_line_len >= capacity {
                     return gtk4::glib::Propagation::Stop;
                 }
 
@@ -377,8 +317,7 @@ pub fn create_editor(
             _ => {
                 if let Some(ch) = keyval.to_unicode() {
                     if ch == '\t' {
-                        if resulting_line_len >= capacity || chars_after_selection >= page_capacity
-                        {
+                        if resulting_line_len >= capacity {
                             return gtk4::glib::Propagation::Stop;
                         }
                         return gtk4::glib::Propagation::Proceed;
@@ -389,7 +328,7 @@ pub fn create_editor(
 
                     // Tik sesinden sonra (satır kapasitesine ulaşıldığında):
                     // KİLİTLE! Enter basıp alt satıra inmeden kesinlikle daha fazla yazılamaz!
-                    if resulting_line_len >= capacity || chars_after_selection >= page_capacity {
+                    if resulting_line_len >= capacity {
                         return gtk4::glib::Propagation::Stop;
                     }
 
@@ -461,7 +400,7 @@ mod tests {
     #[test]
     fn paste_that_fits_is_not_modified() {
         assert_eq!(
-            fit_text_to_capacity("Merhaba", 10, 5, 15, 1, PaperFormat::A4),
+            fit_text_to_capacity("Merhaba", 10, 5, PaperFormat::A4),
             None
         );
     }
@@ -469,21 +408,23 @@ mod tests {
     #[test]
     fn single_char_at_line_limit_is_blocked() {
         assert_eq!(
-            fit_text_to_capacity("\t", 76, 0, 76, 1, PaperFormat::A4),
+            fit_text_to_capacity("\t", 76, 0, PaperFormat::A4),
             Some(String::new())
         );
     }
 
     #[test]
-    fn multi_char_paste_wraps_and_respects_suffix_and_page_limit() {
-        let fitted = fit_text_to_capacity("abcdef", 42, 2, 44, 1, PaperFormat::Novel);
+    fn multi_char_paste_wraps_and_respects_suffix_across_pages() {
+        let fitted = fit_text_to_capacity("abcdef", 42, 2, PaperFormat::Novel);
         assert_eq!(fitted.as_deref(), Some("ab\ncdef"));
 
-        let at_last_line = fit_text_to_capacity("abcdef", 42, 2, 100, 60, PaperFormat::Novel);
-        assert_eq!(at_last_line.as_deref(), Some(""));
-
-        let mid_line = fit_text_to_capacity("abcdef", 40, 2, 100, 60, PaperFormat::Novel);
-        assert_eq!(mid_line.as_deref(), Some("ab"));
+        let multi_page = fit_text_to_capacity(&"a".repeat(100), 0, 0, PaperFormat::Novel);
+        assert_eq!(
+            multi_page.as_deref(),
+            Some(
+                format!("{}\n{}\n{}", "a".repeat(44), "a".repeat(44), "a".repeat(12)).as_str()
+            )
+        );
     }
 
     #[test]

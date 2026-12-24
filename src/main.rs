@@ -1,5 +1,6 @@
 mod application;
 mod atmosphere;
+mod config;
 mod document;
 mod editor;
 mod i18n;
