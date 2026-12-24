@@ -65,3 +65,21 @@ impl Atmosphere {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Atmosphere;
+    use crate::i18n::Language;
+
+    #[test]
+    fn all_atmospheres_have_bilingual_labels_and_css() {
+        let all = Atmosphere::all();
+        assert_eq!(all.len(), 5);
+        for atm in all {
+            assert!(!atm.label_for(Language::Turkish).is_empty());
+            assert!(!atm.label_for(Language::English).is_empty());
+            assert!(atm.css_class().starts_with("atmosphere-"));
+            assert!(!atm.icon().is_empty());
+        }
+    }
+}

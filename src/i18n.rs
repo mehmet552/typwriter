@@ -183,3 +183,18 @@ pub fn get_strings(lang: Language) -> Strings {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{get_strings, Language};
+
+    #[test]
+    fn bilingual_strings_are_populated() {
+        let tr = get_strings(Language::Turkish);
+        let en = get_strings(Language::English);
+        assert_ne!(tr.pause_focus, en.pause_focus);
+        assert_ne!(tr.resume_focus, en.resume_focus);
+        assert!(!tr.format_a4.is_empty());
+        assert!(!en.format_novel.is_empty());
+    }
+}
