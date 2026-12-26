@@ -6,6 +6,9 @@ echo "=========================================================="
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
+VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m)"
+export TYPWRITER_VERSION="$VERSION"
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
@@ -34,12 +37,12 @@ install -Dm644 data/com.github.mehmet.typwriter.desktop "$DEB_DIR/usr/share/appl
 install -Dm644 data/com.github.mehmet.typwriter.metainfo.xml "$DEB_DIR/usr/share/metainfo/"
 install -Dm644 data/com.github.mehmet.typwriter.svg "$DEB_DIR/usr/share/icons/hicolor/scalable/apps/"
 
-cat << 'CTRL' > "$DEB_DIR/DEBIAN/control"
+cat << CTRL > "$DEB_DIR/DEBIAN/control"
 Package: typwriter
-Version: 1.0.0
+Version: $VERSION
 Section: utils
 Priority: optional
-Architecture: amd64
+Architecture: $ARCH
 Maintainer: Mehmet <mehmet@localhost>
 Depends: libgtk-4-1 (>= 4.12) | libgtk-4-bin, libadwaita-1-0 (>= 1.4), libasound2t64 | libasound2 (>= 1.1)
 Homepage: https://github.com/mehmet552/typwriter
@@ -54,12 +57,12 @@ mkdir -p "$DEB_TMP"
 echo "2.0" > "$DEB_TMP/debian-binary"
 tar --numeric-owner --owner=0 --group=0 -czf "$DEB_TMP/control.tar.gz" -C "$DEB_DIR/DEBIAN" .
 tar --numeric-owner --owner=0 --group=0 -czf "$DEB_TMP/data.tar.gz" --exclude='./DEBIAN' -C "$DEB_DIR" .
-(cd "$DEB_TMP" && ar rc "$SCRIPT_DIR/dist/typwriter_1.0.0-1_amd64.deb" debian-binary control.tar.gz data.tar.gz)
+(cd "$DEB_TMP" && ar rc "$SCRIPT_DIR/dist/typwriter_${VERSION}-1_${ARCH}.deb" debian-binary control.tar.gz data.tar.gz)
 rm -rf "$DEB_DIR" "$DEB_TMP"
 
 # 4. Arch Linux, Manjaro ve Diğer Tüm Dağıtımlar İçin Evrensel Taşınabilir Paket (.tar.gz)
 echo "📦 3/3 - Evrensel taşınabilir paket oluşturuluyor (Arch, Manjaro, Evrensel)..."
-PORT_DIR="/tmp/typwriter-portable-1.0.0"
+PORT_DIR="/tmp/typwriter-portable-${VERSION}"
 rm -rf "$PORT_DIR"
 mkdir -p "$PORT_DIR"
 
@@ -109,7 +112,7 @@ echo "✅ Typwriter başarıyla kaldırıldı."
 UNINST
 chmod +x "$PORT_DIR/uninstall.sh"
 
-tar -czf "$SCRIPT_DIR/dist/typwriter-1.0.0-linux-x86_64.tar.gz" -C /tmp typwriter-portable-1.0.0
+tar -czf "$SCRIPT_DIR/dist/typwriter-${VERSION}-linux-${ARCH}.tar.gz" -C /tmp "typwriter-portable-${VERSION}"
 rm -rf "$PORT_DIR"
 
 echo ""

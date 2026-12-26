@@ -64,17 +64,20 @@ fn data_dir() -> Option<PathBuf> {
             return Some(PathBuf::from(xdg).join("typwriter"));
         }
     }
-    std::env::var("HOME")
-        .ok()
-        .map(|h| PathBuf::from(h).join(".local").join("share").join("typwriter"))
+    std::env::var("HOME").ok().map(|h| {
+        PathBuf::from(h)
+            .join(".local")
+            .join("share")
+            .join("typwriter")
+    })
 }
 
-pub fn recovery_file_path() -> Option<PathBuf> {
-    data_dir().map(|d| d.join("recovery.txt"))
+pub fn recovery_file_path(id: &str) -> Option<PathBuf> {
+    data_dir().map(|d| d.join(format!("recovery-{id}.txt")))
 }
 
-pub fn write_recovery_file(content: &str) {
-    let Some(path) = recovery_file_path() else {
+pub fn write_recovery_file(id: &str, content: &str) {
+    let Some(path) = recovery_file_path(id) else {
         return;
     };
     if let Some(parent) = path.parent() {
@@ -83,20 +86,29 @@ pub fn write_recovery_file(content: &str) {
     let _ = fs::write(path, content);
 }
 
-pub fn clear_recovery_file() {
-    if let Some(path) = recovery_file_path() {
+pub fn clear_recovery_file(id: &str) {
+    if let Some(path) = recovery_file_path(id) {
         let _ = fs::remove_file(path);
     }
 }
 
-pub fn load_recovery_file() -> Option<String> {
-    let path = recovery_file_path()?;
-    let content = fs::read_to_string(path).ok()?;
-    if content.is_empty() {
-        None
-    } else {
-        Some(content)
-    }
+pub fn load_recovery_file() -> Option<(PathBuf, String)> {
+    let dir = data_dir()?;
+    let mut candidates: Vec<_> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_name().to_string_lossy().starts_with("recovery-")
+                && entry.path().extension().is_some_and(|e| e == "txt")
+        })
+        .filter_map(|entry| {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            let content = fs::read_to_string(entry.path()).ok()?;
+            (!content.is_empty()).then_some((modified, entry.path(), content))
+        })
+        .collect();
+    candidates.sort_by_key(|(modified, _, _)| *modified);
+    candidates.pop().map(|(_, path, content)| (path, content))
 }
 
 impl AppConfig {

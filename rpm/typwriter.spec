@@ -1,5 +1,5 @@
 Name:           typwriter
-Version:        1.0.0
+Version:        %{_typwriter_version}
 Release:        1%{?dist}
 Summary:        Typewriter-themed focused writing application
 License:        GPL-3.0-or-later

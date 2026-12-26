@@ -1,10 +1,13 @@
+use adw::prelude::*;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use adw::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static RECOVERY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 use crate::atmosphere::Atmosphere;
 use crate::config::{clear_recovery_file, load_recovery_file, write_recovery_file, AppConfig};
@@ -165,13 +168,10 @@ struct DocumentContext {
     subtitle_state: Rc<RefCell<SubtitleState>>,
     current_file_path: Rc<RefCell<Option<PathBuf>>>,
     current_lang: Rc<RefCell<Language>>,
+    recovery_id: Rc<String>,
 }
 
-fn load_path_into_editor(
-    ctx: &DocumentContext,
-    path: &Path,
-    parent: Option<&gtk4::Window>,
-) {
+fn load_path_into_editor(ctx: &DocumentContext, path: &Path, parent: Option<&gtk4::Window>) {
     let lang = *ctx.current_lang.borrow();
     let strings = get_strings(lang);
     match crate::document::load_document(path) {
@@ -182,7 +182,7 @@ fn load_path_into_editor(
             ctx.allow_unbounded_insert.set(false);
             ctx.is_loading_document.set(false);
             ctx.is_dirty.set(false);
-            clear_recovery_file();
+            clear_recovery_file(&ctx.recovery_id);
             if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                 let state = SubtitleState::Opened(name.to_string());
                 apply_subtitle(&ctx.title, &state, lang, false);
@@ -204,7 +204,7 @@ fn clear_editor_document(ctx: &DocumentContext) {
     ctx.allow_unbounded_insert.set(false);
     ctx.is_loading_document.set(false);
     ctx.is_dirty.set(false);
-    clear_recovery_file();
+    clear_recovery_file(&ctx.recovery_id);
     let state = SubtitleState::Default;
     apply_subtitle(&ctx.title, &state, lang, false);
     *ctx.subtitle_state.borrow_mut() = state;
@@ -234,6 +234,7 @@ fn confirm_unsaved_then(
         .build();
 
     let is_dirty_cb = ctx.is_dirty.clone();
+    let recovery_id = ctx.recovery_id.clone();
     let parent_owned = parent_win.cloned();
     dialog.choose(
         parent_win,
@@ -241,7 +242,7 @@ fn confirm_unsaved_then(
         move |res| match res {
             Ok(1) => {
                 is_dirty_cb.set(false);
-                clear_recovery_file();
+                clear_recovery_file(&recovery_id);
                 on_proceed();
             }
             Ok(2) => {
@@ -287,22 +288,35 @@ fn apply_language_everywhere(refs: &UiLangRefs, new_l: Language) {
     let ns = get_strings(new_l);
 
     refs.title.set_title(ns.app_title);
-    apply_subtitle(&refs.title, &refs.subtitle_state.borrow(), new_l, refs.is_dirty.get());
+    apply_subtitle(
+        &refs.title,
+        &refs.subtitle_state.borrow(),
+        new_l,
+        refs.is_dirty.get(),
+    );
     refs.new_btn.set_tooltip_text(Some(ns.new_tooltip));
     refs.open_btn.set_tooltip_text(Some(ns.open_tooltip));
     refs.save_btn.set_tooltip_text(Some(ns.save_tooltip));
     refs.save_as_btn.set_tooltip_text(Some(ns.save_as_tooltip));
     refs.search_btn.set_tooltip_text(Some(ns.search_tooltip));
-    refs.search_entry.set_placeholder_text(Some(ns.search_placeholder));
-    refs.fullscreen_btn.set_tooltip_text(Some(ns.fullscreen_tooltip));
-    refs.settings_btn.set_tooltip_text(Some(ns.settings_tooltip));
-    refs.lang_btn.set_label(if new_l == Language::Turkish { "TR" } else { "EN" });
-    refs.lang_btn.set_tooltip_text(Some(ns.lang_toggle_tooltip));
-    refs.focus_toggle_btn.set_label(if refs.is_focus_mode.get() {
-        ns.pause_focus
+    refs.search_entry
+        .set_placeholder_text(Some(ns.search_placeholder));
+    refs.fullscreen_btn
+        .set_tooltip_text(Some(ns.fullscreen_tooltip));
+    refs.settings_btn
+        .set_tooltip_text(Some(ns.settings_tooltip));
+    refs.lang_btn.set_label(if new_l == Language::Turkish {
+        "TR"
     } else {
-        ns.resume_focus
+        "EN"
     });
+    refs.lang_btn.set_tooltip_text(Some(ns.lang_toggle_tooltip));
+    refs.focus_toggle_btn
+        .set_label(if refs.is_focus_mode.get() {
+            ns.pause_focus
+        } else {
+            ns.resume_focus
+        });
     refs.focus_toggle_btn
         .set_tooltip_text(Some(ns.focus_toggle_tooltip));
 
@@ -313,8 +327,11 @@ fn apply_language_everywhere(refs: &UiLangRefs, new_l: Language) {
     refs.dropdown.set_selected(selected_atm);
     refs.is_updating_dropdown.set(false);
 
-    refs.status_bar
-        .set_label(&status_text(&refs.buffer, new_l, *refs.paper_format.borrow()));
+    refs.status_bar.set_label(&status_text(
+        &refs.buffer,
+        new_l,
+        *refs.paper_format.borrow(),
+    ));
 }
 
 pub fn open_window_with_file(app: &adw::Application, path: &Path) {
@@ -330,7 +347,11 @@ pub fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
 fn build_window_internal(
     app: &adw::Application,
     offer_recovery: bool,
-) -> (adw::ApplicationWindow, DocumentContext, Rc<RefCell<AppConfig>>) {
+) -> (
+    adw::ApplicationWindow,
+    DocumentContext,
+    Rc<RefCell<AppConfig>>,
+) {
     let loaded_cfg = AppConfig::load();
     let config = Rc::new(RefCell::new(loaded_cfg.clone()));
 
@@ -340,6 +361,11 @@ fn build_window_internal(
     let allow_unbounded_insert = Rc::new(Cell::new(false));
     let is_loading_document = Rc::new(Cell::new(false));
     let is_dirty = Rc::new(Cell::new(false));
+    let recovery_id = Rc::new(format!(
+        "{}-{}",
+        std::process::id(),
+        RECOVERY_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
 
     let current_paper_format = Rc::new(RefCell::new(loaded_cfg.paper_format));
     let current_font_size = Rc::new(Cell::new(loaded_cfg.font_size));
@@ -549,65 +575,69 @@ fn build_window_internal(
         let current_file_path = current_file_path.clone();
         let current_lang = current_lang.clone();
         let is_dirty = is_dirty.clone();
+        let recovery_id = recovery_id.clone();
 
-        Rc::new(move |parent_win: Option<&gtk4::Window>, after_save: Option<Rc<dyn Fn()>>| {
-            let dialog = gtk4::FileDialog::new();
-            let lang = *current_lang.borrow();
-            let strings = get_strings(lang);
-            dialog.set_title(strings.save_dialog_title);
-            let filters = build_file_filters(lang);
-            dialog.set_filters(Some(&filters));
+        Rc::new(
+            move |parent_win: Option<&gtk4::Window>, after_save: Option<Rc<dyn Fn()>>| {
+                let dialog = gtk4::FileDialog::new();
+                let lang = *current_lang.borrow();
+                let strings = get_strings(lang);
+                dialog.set_title(strings.save_dialog_title);
+                let filters = build_file_filters(lang);
+                dialog.set_filters(Some(&filters));
 
-            let initial_name = current_file_path
-                .borrow()
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "daktilo_yazisi.docx".to_string());
+                let initial_name = current_file_path
+                    .borrow()
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "daktilo_yazisi.docx".to_string());
 
-            dialog.set_initial_name(Some(&initial_name));
+                dialog.set_initial_name(Some(&initial_name));
 
-            let buffer = text_view.buffer();
-            let title_clone = title.clone();
-            let subtitle_state_clone = subtitle_state.clone();
-            let current_file_path = current_file_path.clone();
-            let current_lang = current_lang.clone();
-            let is_dirty_clone = is_dirty.clone();
-            let parent_owned = parent_win.cloned();
+                let buffer = text_view.buffer();
+                let title_clone = title.clone();
+                let subtitle_state_clone = subtitle_state.clone();
+                let current_file_path = current_file_path.clone();
+                let current_lang = current_lang.clone();
+                let is_dirty_clone = is_dirty.clone();
+                let recovery_id_save = recovery_id.clone();
+                let parent_owned = parent_win.cloned();
 
-            dialog.save(parent_win, None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
-                        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-                        let lang = *current_lang.borrow();
-                        let strings = get_strings(lang);
-                        match crate::document::save_document(&path, text.as_str()) {
-                            Ok(()) => {
-                                is_dirty_clone.set(false);
-                                clear_recovery_file();
-                                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                                    let state = SubtitleState::Saved(name.to_string());
-                                    apply_subtitle(&title_clone, &state, lang, false);
-                                    *subtitle_state_clone.borrow_mut() = state;
+                dialog.save(parent_win, None::<&gtk4::gio::Cancellable>, move |res| {
+                    if let Ok(file) = res {
+                        if let Some(path) = file.path() {
+                            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+                            let lang = *current_lang.borrow();
+                            let strings = get_strings(lang);
+                            match crate::document::save_document(&path, text.as_str()) {
+                                Ok(()) => {
+                                    is_dirty_clone.set(false);
+                                    clear_recovery_file(&recovery_id_save);
+                                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                                        let state = SubtitleState::Saved(name.to_string());
+                                        apply_subtitle(&title_clone, &state, lang, false);
+                                        *subtitle_state_clone.borrow_mut() = state;
+                                    }
+                                    *current_file_path.borrow_mut() = Some(path);
+                                    if let Some(cb) = &after_save {
+                                        cb();
+                                    }
                                 }
-                                *current_file_path.borrow_mut() = Some(path);
-                                if let Some(cb) = &after_save {
-                                    cb();
+                                Err(err) => {
+                                    show_error_dialog(
+                                        parent_owned.as_ref(),
+                                        strings.save_error_title,
+                                        &err,
+                                    );
                                 }
-                            }
-                            Err(err) => {
-                                show_error_dialog(
-                                    parent_owned.as_ref(),
-                                    strings.save_error_title,
-                                    &err,
-                                );
                             }
                         }
                     }
-                }
-            });
-        })
+                });
+            },
+        )
     };
 
     let do_direct_save: SaveCallback = {
@@ -618,35 +648,39 @@ fn build_window_internal(
         let current_lang = current_lang.clone();
         let do_save_as_clone = do_save_as.clone();
         let is_dirty = is_dirty.clone();
+        let recovery_id = recovery_id.clone();
 
-        Rc::new(move |parent_win: Option<&gtk4::Window>, after_save: Option<Rc<dyn Fn()>>| {
-            let path_opt = current_file_path.borrow().clone();
-            if let Some(path) = path_opt {
-                let buffer = text_view.buffer();
-                let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-                let lang = *current_lang.borrow();
-                let strings = get_strings(lang);
-                match crate::document::save_document(&path, text.as_str()) {
-                    Ok(()) => {
-                        is_dirty.set(false);
-                        clear_recovery_file();
-                        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                            let state = SubtitleState::Saved(name.to_string());
-                            apply_subtitle(&title, &state, lang, false);
-                            *subtitle_state.borrow_mut() = state;
+        Rc::new(
+            move |parent_win: Option<&gtk4::Window>, after_save: Option<Rc<dyn Fn()>>| {
+                let path_opt = current_file_path.borrow().clone();
+                if let Some(path) = path_opt {
+                    let buffer = text_view.buffer();
+                    let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+                    let lang = *current_lang.borrow();
+                    let strings = get_strings(lang);
+                    match crate::document::save_document(&path, text.as_str()) {
+                        Ok(()) => {
+                            is_dirty.set(false);
+                            clear_recovery_file(&recovery_id);
+                            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                                let state = SubtitleState::Saved(name.to_string());
+                                apply_subtitle(&title, &state, lang, false);
+                                *subtitle_state.borrow_mut() = state;
+                            }
+                            *current_file_path.borrow_mut() = Some(path);
+                            if let Some(cb) = &after_save {
+                                cb();
+                            }
                         }
-                        if let Some(cb) = &after_save {
-                            cb();
+                        Err(err) => {
+                            show_error_dialog(parent_win, strings.save_error_title, &err);
                         }
                     }
-                    Err(err) => {
-                        show_error_dialog(parent_win, strings.save_error_title, &err);
-                    }
+                } else {
+                    do_save_as_clone(parent_win, after_save);
                 }
-            } else {
-                do_save_as_clone(parent_win, after_save);
-            }
-        })
+            },
+        )
     };
 
     let doc_ctx = DocumentContext {
@@ -658,6 +692,7 @@ fn build_window_internal(
         subtitle_state: subtitle_state.clone(),
         current_file_path: current_file_path.clone(),
         current_lang: current_lang.clone(),
+        recovery_id: recovery_id.clone(),
     };
 
     // Yeni Belge Olayı
@@ -978,7 +1013,11 @@ fn build_window_internal(
                     &tw_state_inner,
                     &tw_widget_inner,
                 );
-                status_fmt.set_label(&status_text(&tv_inner.buffer(), *lang_fmt.borrow(), new_fmt));
+                status_fmt.set_label(&status_text(
+                    &tv_inner.buffer(),
+                    *lang_fmt.borrow(),
+                    new_fmt,
+                ));
             });
         }
         group.add(&format_row);
@@ -1021,7 +1060,11 @@ fn build_window_internal(
         let lang_items = ["Türkçe", "English"];
         let lang_model = gtk4::StringList::new(lang_items.as_slice());
         lang_row.set_model(Some(&lang_model));
-        lang_row.set_selected(if current_language == Language::English { 1 } else { 0 });
+        lang_row.set_selected(if current_language == Language::English {
+            1
+        } else {
+            0
+        });
 
         let refs_lang = ui_refs_settings.clone();
         let prefs_inner = prefs.clone();
@@ -1224,6 +1267,7 @@ fn build_window_internal(
     {
         let buf_auto = text_view.buffer();
         let dirty_auto = is_dirty.clone();
+        let recovery_id_auto = recovery_id.clone();
         let win_weak = window.downgrade();
         glib::timeout_add_seconds_local(30, move || {
             if win_weak.upgrade().is_none() {
@@ -1232,7 +1276,7 @@ fn build_window_internal(
             if dirty_auto.get() {
                 let text = buf_auto.text(&buf_auto.start_iter(), &buf_auto.end_iter(), false);
                 if !text.is_empty() {
-                    write_recovery_file(text.as_str());
+                    write_recovery_file(&recovery_id_auto, text.as_str());
                 }
             }
             glib::ControlFlow::Continue
@@ -1241,7 +1285,7 @@ fn build_window_internal(
 
     // Başlangıçta önceki oturumdan kalan kurtarma taslağı varsa sor
     if offer_recovery {
-        if let Some(draft) = load_recovery_file() {
+        if let Some((recovery_path, draft)) = load_recovery_file() {
             let s = get_strings(*current_lang.borrow());
             let dialog = gtk4::AlertDialog::builder()
                 .modal(true)
@@ -1254,28 +1298,23 @@ fn build_window_internal(
 
             let ctx_rec = doc_ctx.clone();
             let lang_rec = *current_lang.borrow();
-            dialog.choose(
-                Some(&window),
-                None::<&gtk4::gio::Cancellable>,
-                move |res| {
-                    if matches!(res, Ok(1)) {
-                        ctx_rec.is_loading_document.set(true);
-                        ctx_rec.allow_unbounded_insert.set(true);
-                        ctx_rec.buffer.set_text(&draft);
-                        ctx_rec.allow_unbounded_insert.set(false);
-                        ctx_rec.is_loading_document.set(false);
-                        ctx_rec.is_dirty.set(true);
-                        apply_subtitle(
-                            &ctx_rec.title,
-                            &ctx_rec.subtitle_state.borrow(),
-                            lang_rec,
-                            true,
-                        );
-                    } else {
-                        clear_recovery_file();
-                    }
-                },
-            );
+            dialog.choose(Some(&window), None::<&gtk4::gio::Cancellable>, move |res| {
+                if matches!(res, Ok(1)) {
+                    ctx_rec.is_loading_document.set(true);
+                    ctx_rec.allow_unbounded_insert.set(true);
+                    ctx_rec.buffer.set_text(&draft);
+                    ctx_rec.allow_unbounded_insert.set(false);
+                    ctx_rec.is_loading_document.set(false);
+                    ctx_rec.is_dirty.set(true);
+                    apply_subtitle(
+                        &ctx_rec.title,
+                        &ctx_rec.subtitle_state.borrow(),
+                        lang_rec,
+                        true,
+                    );
+                }
+                let _ = std::fs::remove_file(recovery_path);
+            });
         }
     }
 
@@ -1285,7 +1324,6 @@ fn build_window_internal(
         let do_save_close = do_direct_save.clone();
         window.connect_close_request(move |win| {
             if !ctx_close.is_dirty.get() {
-                clear_recovery_file();
                 return gtk4::glib::Propagation::Proceed;
             }
             let win_clone = win.clone();

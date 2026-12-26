@@ -1,34 +1,69 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-pub fn load_document(path: &Path) -> Result<String, String> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
+static SAVE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-    if ext == "docx" {
-        read_docx(path)
-    } else {
-        std::fs::read_to_string(path).map_err(|e| format!("Dosya okunamadı: {}", e))
+pub fn load_document(path: &Path) -> Result<String, String> {
+    match document_format(path)? {
+        DocumentFormat::Docx => read_docx(path),
+        DocumentFormat::Text => {
+            std::fs::read_to_string(path).map_err(|e| format!("Dosya okunamadı: {}", e))
+        }
     }
 }
 
 pub fn save_document(path: &Path, content: &str) -> Result<(), String> {
-    let ext = path
+    let format = document_format(path)?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("document");
+    let temp_path = parent.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        SAVE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = match format {
+        DocumentFormat::Docx => write_docx(&temp_path, content),
+        DocumentFormat::Text => {
+            std::fs::write(&temp_path, content).map_err(|e| format!("Dosya kaydedilemedi: {}", e))
+        }
+    };
+    if let Err(err) = result {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&temp_path, path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(format!("Dosya kaydedilemedi: {}", err));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum DocumentFormat {
+    Docx,
+    Text,
+}
+
+fn document_format(path: &Path) -> Result<DocumentFormat, String> {
+    match path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
-        .to_lowercase();
-
-    if ext == "docx" {
-        write_docx(path, content)
-    } else {
-        std::fs::write(path, content).map_err(|e| format!("Dosya kaydedilemedi: {}", e))
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "docx" => Ok(DocumentFormat::Docx),
+        "txt" | "md" => Ok(DocumentFormat::Text),
+        ext => Err(format!(
+            "Desteklenmeyen dosya türü: .{ext}. DOCX, TXT veya MD kullanın."
+        )),
     }
 }
 
@@ -190,8 +225,7 @@ fn write_paragraph_runs(out: &mut String, line: &str) {
 fn write_docx(path: &Path, content: &str) -> Result<(), String> {
     let file = File::create(path).map_err(|e| format!("Dosya oluşturulamadı: {}", e))?;
     let mut zip = ZipWriter::new(file);
-    let options = SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
     // 1. [Content_Types].xml
     zip.start_file("[Content_Types].xml", options)
@@ -267,7 +301,8 @@ mod tests {
     fn test_docx_preserves_blank_lines_entities_tabs_and_strips_invalid_xml() {
         let test_path = Path::new("/tmp/test_typwriter_blanks.docx");
         let sample_text = "Birinci paragraf\tsekme\n\nÜçüncü paragraf &lt;escaped&gt;\n";
-        let input_with_ctrl = "Birinci paragraf\tsekme\u{0000}\u{000B}\n\nÜçüncü paragraf &lt;escaped&gt;\n";
+        let input_with_ctrl =
+            "Birinci paragraf\tsekme\u{0000}\u{000B}\n\nÜçüncü paragraf &lt;escaped&gt;\n";
 
         assert!(save_document(test_path, input_with_ctrl).is_ok());
         let loaded = load_document(test_path).expect("DOCX yüklenemedi");

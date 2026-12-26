@@ -31,8 +31,9 @@ A distraction-free, bilingual (English / Turkish) typewriter-themed writing appl
   - Auto-detects system language on first launch and includes a **1-click `TR` / `EN` language switch button** in the header bar (as well as in Settings).
   - All preferences (language, paper format, font size, animation, typing sounds, ambient volume, and atmosphere) are automatically saved to `~/.config/typwriter/settings.conf`.
 - **Document Support & Data Safety**
-  - Create, open, edit, search (`Ctrl+F`), and save `.docx`, `.txt`, and `.md` files (with file-type filters and direct launch via `typwriter <file>` or your file manager).
-  - Unsaved changes guard on New (`Ctrl+N`), Open (`Ctrl+O`), and window close, plus automatic 30-second draft recovery (`~/.local/share/typwriter/recovery.txt`).
+  - Create, open, edit, search (`Ctrl+F`), and save `.docx`, `.txt`, and `.md` files (with file-type filters and direct launch via `typwriter <file>` or your file manager). Other extensions are rejected.
+  - DOCX import and export currently handle plain text; formatting, images, and tables are not preserved.
+  - Unsaved changes guard on New (`Ctrl+N`), Open (`Ctrl+O`), and window close, plus automatic 30-second recovery drafts stored separately per application window under `~/.local/share/typwriter/`.
   - Live status bar showing current page, line, column, word count, and character count.
 - **Distraction-Free Focus Mode**
   - Launches directly into **Focus Mode**, hiding the top header bar, language/atmosphere controls, and bottom status bar so only your typewriter and paper remain.
@@ -53,22 +54,22 @@ A distraction-free, bilingual (English / Turkish) typewriter-themed writing appl
 
 ## Packages & Installation
 
-You can download pre-built packages from [GitHub Releases](https://github.com/mehmet552/typwriter/releases) or install from the local `dist/` directory:
+You can download pre-built packages from [GitHub Releases](https://github.com/mehmet552/typwriter/releases). Package names include the release version and target architecture; use the matching file published for your release.
 
 ### Fedora / RHEL / openSUSE (`.rpm`)
 ```bash
-sudo dnf install ./dist/typwriter-1.0.0-1.fc44.x86_64.rpm
+sudo dnf install ./dist/typwriter-<version>-1.<distribution>.<architecture>.rpm
 ```
 
 ### Ubuntu / Debian / Linux Mint / Pop!_OS (`.deb`)
 ```bash
-sudo apt install ./dist/typwriter_1.0.0-1_amd64.deb
+sudo apt install ./dist/typwriter_<version>-1_<architecture>.deb
 ```
 
 ### Arch Linux / Manjaro / Universal Portable (`.tar.gz`)
 ```bash
-tar -xzf ./dist/typwriter-1.0.0-linux-x86_64.tar.gz
-cd typwriter-portable-1.0.0
+tar -xzf ./dist/typwriter-<version>-linux-<architecture>.tar.gz
+cd typwriter-portable-<version>
 ./install.sh
 ```
 
