@@ -5,3 +5,9 @@
 .idea/
 .vscode/
 /rpmbuild/
+/dist/
+
+# Editor and build leftovers
+*.tmp
+*.log
+.DS_Store
