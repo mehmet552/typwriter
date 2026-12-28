@@ -1,0 +1,208 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, windows-build ]
+    tags:
+      - "v*"
+      - "[0-9]*.[0-9]*.[0-9]*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-imagemagick
+
+      - name: Read app version
+        id: version
+        run: |
+          VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building Typwriter v$VERSION for Windows x64"
+
+      - name: Cache Cargo dependencies and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: windows-ucrt64-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            windows-ucrt64-
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Bundle executable, DLLs, and GTK4 runtime files
+        run: |
+          set -euo pipefail
+          STAGE="stage/typwriter-portable"
+          rm -rf "$STAGE" dist
+          mkdir -p "$STAGE" dist
+
+          cp target/release/typwriter.exe "$STAGE/"
+          cp README.md LICENSE data/com.github.mehmet.typwriter.svg "$STAGE/"
+
+          # Generate multi-resolution Windows icon from the app SVG
+          TMP_ICO="$(mktemp -d)"
+          for sz in 16 24 32 48 64 128 256; do
+            rsvg-convert -w "$sz" -h "$sz" data/com.github.mehmet.typwriter.svg -o "$TMP_ICO/icon-${sz}.png"
+          done
+          magick "$TMP_ICO"/icon-*.png "$STAGE/typwriter.ico"
+          rm -rf "$TMP_ICO"
+
+          # Copy GLib helper executables when present
+          for helper in gdbus.exe gspawn-win64-helper.exe gspawn-win64-helper-console.exe; do
+            if [ -f "/ucrt64/bin/$helper" ]; then
+              cp "/ucrt64/bin/$helper" "$STAGE/"
+            fi
+          done
+
+          # Copy GdkPixbuf loaders so SVG/PNG/JPEG icons work
+          mkdir -p "$STAGE/lib/gdk-pixbuf-2.0/2.10.0/loaders"
+          cp -r /ucrt64/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.dll "$STAGE/lib/gdk-pixbuf-2.0/2.10.0/loaders/"
+          if [ -f /ucrt64/bin/gdk-pixbuf-query-loaders.exe ]; then
+            /ucrt64/bin/gdk-pixbuf-query-loaders.exe \
+              | sed -E 's|"[A-Za-z]:[/\\]+[^"]*[/\\]+ucrt64[/\\]+lib[/\\]+gdk-pixbuf-2\.0|"lib/gdk-pixbuf-2.0|g; s|"[/\\]+ucrt64[/\\]+lib[/\\]+gdk-pixbuf-2\.0|"lib/gdk-pixbuf-2.0|g' \
+              > "$STAGE/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+          elif [ -f /ucrt64/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache ]; then
+            cp /ucrt64/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache "$STAGE/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+          fi
+
+          # Recursively collect all required /ucrt64/bin/*.dll dependencies
+          collect_dlls() {
+            local scanned
+            scanned="$(mktemp)"
+            local queue
+            queue="$(mktemp)"
+
+            find "$STAGE" -type f \( -name '*.exe' -o -name '*.dll' \) > "$queue"
+            while [ -s "$queue" ]; do
+              local item
+              item="$(head -n 1 "$queue")"
+              sed -i '1d' "$queue"
+              grep -Fxq "$item" "$scanned" && continue
+              echo "$item" >> "$scanned"
+
+              while IFS= read -r dll_path; do
+                [ -z "$dll_path" ] && continue
+                local dll_name
+                dll_name="$(basename "$dll_path")"
+                if [ ! -f "$STAGE/$dll_name" ] && [ -f "$dll_path" ]; then
+                  cp "$dll_path" "$STAGE/$dll_name"
+                  echo "$STAGE/$dll_name" >> "$queue"
+                fi
+              done < <(ldd "$item" 2>/dev/null | awk 'tolower($0) ~ /=> \/ucrt64\/bin\// { print $3 }')
+            done
+
+            rm -f "$scanned" "$queue"
+          }
+          collect_dlls
+
+          # Copy and compile GSettings schemas (required by GTK4 dialogs)
+          mkdir -p "$STAGE/share/glib-2.0/schemas"
+          cp -r /ucrt64/share/glib-2.0/schemas/* "$STAGE/share/glib-2.0/schemas/"
+          glib-compile-schemas "$STAGE/share/glib-2.0/schemas"
+
+          # Copy icon themes used by GTK4 and Libadwaita
+          mkdir -p "$STAGE/share/icons"
+          if [ -d /ucrt64/share/icons/Adwaita ]; then
+            cp -r /ucrt64/share/icons/Adwaita "$STAGE/share/icons/"
+          fi
+          if [ -d /ucrt64/share/icons/hicolor ]; then
+            cp -r /ucrt64/share/icons/hicolor "$STAGE/share/icons/"
+          fi
+
+          # Copy GTK/GLib/Adwaita translations for Turkish and English dialogs
+          for lang in tr en en_GB; do
+            if [ -d "/ucrt64/share/locale/$lang/LC_MESSAGES" ]; then
+              mkdir -p "$STAGE/share/locale/$lang/LC_MESSAGES"
+              for mo in gtk40.mo libadwaita.mo glib20.mo; do
+                if [ -f "/ucrt64/share/locale/$lang/LC_MESSAGES/$mo" ]; then
+                  cp "/ucrt64/share/locale/$lang/LC_MESSAGES/$mo" "$STAGE/share/locale/$lang/LC_MESSAGES/"
+                fi
+              done
+            fi
+          done
+
+          # Strip debug symbols isn't needed for release exe; show summary
+          echo "Staged files in $STAGE:"
+          ls -lh "$STAGE" | head -n 40
+          echo "Total staged size: $(du -sh "$STAGE" | cut -f1)"
+
+      - name: Create portable ZIP archive
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $zipStage = "stage\typwriter-$version-windows-x64"
+          if (Test-Path $zipStage) { Remove-Item $zipStage -Recurse -Force }
+          Copy-Item "stage\typwriter-portable" $zipStage -Recurse
+          $zipPath = "dist\typwriter-$version-windows-x64-portable.zip"
+          Compress-Archive -Path $zipStage -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          Write-Host "Created $zipPath"
+
+      - name: Build Inno Setup installer (setup.exe)
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+          }
+          $root = (Get-Location).Path
+          $stage = Join-Path $root "stage\typwriter-portable"
+          $out = Join-Path $root "dist"
+          $icon = Join-Path $stage "typwriter.ico"
+          & $iscc `
+            "/DMyAppVersion=$version" `
+            "/DMyStageDir=$stage" `
+            "/DMyOutputDir=$out" `
+            "/DMyIconFile=$icon" `
+            "packaging\windows\typwriter.iss"
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: typwriter-windows-x64-${{ steps.version.outputs.version }}
+          path: |
+            dist/typwriter-${{ steps.version.outputs.version }}-windows-x64-portable.zip
+            dist/typwriter-${{ steps.version.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
+
+      - name: Attach Windows packages to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/typwriter-${{ steps.version.outputs.version }}-windows-x64-portable.zip
+            dist/typwriter-${{ steps.version.outputs.version }}-windows-x64-setup.exe

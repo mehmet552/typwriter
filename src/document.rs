@@ -287,28 +287,28 @@ mod tests {
 
     #[test]
     fn test_docx_roundtrip() {
-        let test_path = Path::new("/tmp/test_typwriter.docx");
+        let test_path = std::env::temp_dir().join("test_typwriter.docx");
         let sample_text = "İstanbul'da bir daktilo sesi...\nŞömine çıtırtısı ve yağmur eşliğinde 1984 romanı.\nÖzel karakterler: <test> & \"alıntı\" 'tek tırnak'.";
 
-        assert!(save_document(test_path, sample_text).is_ok());
-        let loaded = load_document(test_path).expect("DOCX yüklenemedi");
+        assert!(save_document(&test_path, sample_text).is_ok());
+        let loaded = load_document(&test_path).expect("DOCX yüklenemedi");
         assert_eq!(sample_text, loaded);
 
-        let _ = fs::remove_file(test_path);
+        let _ = fs::remove_file(&test_path);
     }
 
     #[test]
     fn test_docx_preserves_blank_lines_entities_tabs_and_strips_invalid_xml() {
-        let test_path = Path::new("/tmp/test_typwriter_blanks.docx");
+        let test_path = std::env::temp_dir().join("test_typwriter_blanks.docx");
         let sample_text = "Birinci paragraf\tsekme\n\nÜçüncü paragraf &lt;escaped&gt;\n";
         let input_with_ctrl =
             "Birinci paragraf\tsekme\u{0000}\u{000B}\n\nÜçüncü paragraf &lt;escaped&gt;\n";
 
-        assert!(save_document(test_path, input_with_ctrl).is_ok());
-        let loaded = load_document(test_path).expect("DOCX yüklenemedi");
+        assert!(save_document(&test_path, input_with_ctrl).is_ok());
+        let loaded = load_document(&test_path).expect("DOCX yüklenemedi");
         assert_eq!(sample_text, loaded);
 
-        let _ = fs::remove_file(test_path);
+        let _ = fs::remove_file(&test_path);
     }
 
     #[test]
@@ -326,13 +326,13 @@ mod tests {
 
     #[test]
     fn test_txt_roundtrip() {
-        let test_path = Path::new("/tmp/test_typwriter.txt");
+        let test_path = std::env::temp_dir().join("test_typwriter.txt");
         let sample_text = "Düz metin belgesi test satırı.\nİkinci satır.";
 
-        assert!(save_document(test_path, sample_text).is_ok());
-        let loaded = load_document(test_path).expect("TXT yüklenemedi");
+        assert!(save_document(&test_path, sample_text).is_ok());
+        let loaded = load_document(&test_path).expect("TXT yüklenemedi");
         assert_eq!(sample_text, loaded);
 
-        let _ = fs::remove_file(test_path);
+        let _ = fs::remove_file(&test_path);
     }
 }

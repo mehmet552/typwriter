@@ -47,6 +47,7 @@ pub fn detect_system_language() -> Language {
     Language::English
 }
 
+#[cfg(not(target_os = "windows"))]
 fn config_dir() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         if !xdg.is_empty() {
@@ -58,6 +59,22 @@ fn config_dir() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".config").join("typwriter"))
 }
 
+#[cfg(target_os = "windows")]
+fn config_dir() -> Option<PathBuf> {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.is_empty() {
+            return Some(PathBuf::from(appdata).join("typwriter"));
+        }
+    }
+    std::env::var("USERPROFILE").ok().map(|p| {
+        PathBuf::from(p)
+            .join("AppData")
+            .join("Roaming")
+            .join("typwriter")
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
 fn data_dir() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         if !xdg.is_empty() {
@@ -68,6 +85,23 @@ fn data_dir() -> Option<PathBuf> {
         PathBuf::from(h)
             .join(".local")
             .join("share")
+            .join("typwriter")
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn data_dir() -> Option<PathBuf> {
+    for var in ["LOCALAPPDATA", "APPDATA"] {
+        if let Ok(val) = std::env::var(var) {
+            if !val.is_empty() {
+                return Some(PathBuf::from(val).join("typwriter"));
+            }
+        }
+    }
+    std::env::var("USERPROFILE").ok().map(|p| {
+        PathBuf::from(p)
+            .join("AppData")
+            .join("Local")
             .join("typwriter")
     })
 }
